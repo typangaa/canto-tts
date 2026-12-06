@@ -111,3 +111,4 @@ site/
 *.tmp
 *.bak
 .hypothesis/
+.agents/
