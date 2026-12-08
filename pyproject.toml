@@ -81,6 +81,7 @@ all = ["canto-tts[torch,demo,quality,quality-sensevoice]"]
 # ---------------------------------------------------------------------------
 [dependency-groups]
 dev = [
+  "httpx",
   "pytest",
   "ruff",
 ]
