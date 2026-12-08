@@ -112,3 +112,4 @@ site/
 *.bak
 .hypothesis/
 .agents/
+crates/*/target
