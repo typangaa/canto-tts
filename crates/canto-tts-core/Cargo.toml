@@ -12,3 +12,7 @@ ndarray = "0.17"
 ndarray-npy = { version = "0.11", default-features = false }
 serde_json = "1"
 anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+regex = "1"
+sentencepiece = "0.11"
+canto-hk-g2p = { git = "https://github.com/typangaa/canto-hk-g2p", branch = "feat/optional-pyo3", default-features = false }
