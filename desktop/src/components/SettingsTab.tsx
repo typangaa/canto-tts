@@ -1,31 +1,26 @@
 // src/components/SettingsTab.tsx — Engine Settings & Status Component
 
 import React, { useState, useEffect } from "react";
-import { Settings, RefreshCw, CheckCircle2, AlertCircle, RotateCcw, Play, KeyRound, ExternalLink } from "lucide-react";
-import type { HealthStatus } from "../api";
-import { DEFAULT_ENGINE_URL, launchEngineServer, getHfToken, setHfToken } from "../api";
-import type { EngineState } from "../hooks/useEngine";
+import { Settings, RefreshCw, CheckCircle2, AlertCircle, KeyRound, ExternalLink } from "lucide-react";
+import type { EngineStatus, ModelUpdateStatus } from "../api";
+import { getHfToken, setHfToken, checkModelUpdate, applyModelUpdate, cmdErrorMessage } from "../api";
 
 interface SettingsTabProps {
-  engineUrl: string;
-  setEngineUrl: (url: string) => void;
-  engineState: EngineState;
-  health: HealthStatus | null;
-  onCheckHealth: () => void;
+  status: EngineStatus | null;
 }
 
 export const SettingsTab: React.FC<SettingsTabProps> = ({
-  engineUrl,
-  setEngineUrl,
-  engineState,
-  health,
-  onCheckHealth,
+  status,
 }) => {
-  const [isSpinningUp, setIsSpinningUp] = useState<boolean>(false);
-  const [spinError, setSpinError] = useState<string | null>(null);
   const [hfToken, setHfTokenState] = useState<string>("");
   const [hfTokenSaved, setHfTokenSaved] = useState<string | null>(null);
   const [hfTokenSaving, setHfTokenSaving] = useState<boolean>(false);
+  
+  // Model update state
+  const [updateStatus, setUpdateStatus] = useState<ModelUpdateStatus | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false);
+  const [applyingUpdate, setApplyingUpdate] = useState<boolean>(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
 
   useEffect(() => {
     getHfToken().then(setHfTokenState);
@@ -47,7 +42,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       await setHfToken(hfToken);
       setHfTokenSaved(
         hfToken.trim()
-          ? "已儲存。下次啟動 Engine 時生效 — 如引擎已在運行，請重新啟動。"
+          ? "已儲存。下次下載模型時生效 — 如下載已失敗，請喺橫幅撳「重試」。"
           : "已清除已儲存嘅 token。"
       );
     } catch (err: unknown) {
@@ -58,21 +53,34 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     }
   };
 
-  const handleStartEngine = async () => {
-    setIsSpinningUp(true);
-    setSpinError(null);
+  const handleCheckModelUpdate = async () => {
+    setCheckingUpdate(true);
+    setUpdateError(null);
     try {
-      await launchEngineServer(8000);
-      setTimeout(() => {
-        onCheckHealth();
-        setIsSpinningUp(false);
-      }, 1500);
+      const result = await checkModelUpdate();
+      setUpdateStatus(result);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setSpinError(msg);
-      setIsSpinningUp(false);
+      setUpdateError(cmdErrorMessage(err));
+    } finally {
+      setCheckingUpdate(false);
     }
   };
+
+  const handleApplyModelUpdate = async () => {
+    setApplyingUpdate(true);
+    setUpdateError(null);
+    try {
+      await applyModelUpdate();
+      // After applying, clear the update status so UI resets
+      setUpdateStatus(null);
+    } catch (err: unknown) {
+      setUpdateError(cmdErrorMessage(err));
+    } finally {
+      setApplyingUpdate(false);
+    }
+  };
+
+  const isReady = status?.phase === "ready";
 
   return (
     <div className="settings-layout">
@@ -83,72 +91,72 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           </div>
         </div>
 
-        <div className="setting-item">
-          <label className="setting-label">本地 Engine Server 地址：</label>
-          <div className="input-with-button">
-            <input
-              type="text"
-              value={engineUrl}
-              onChange={(e) => setEngineUrl(e.target.value)}
-              className="text-input"
-            />
-            <button
-              className="synthesize-btn"
-              style={{ padding: "8px 16px", fontSize: "0.82rem", marginLeft: 0 }}
-              onClick={handleStartEngine}
-              disabled={isSpinningUp || engineState === "connected"}
-              title="執行 .venv/bin/python3 -m canto_tts.api.app"
-            >
-              {isSpinningUp ? (
-                <RefreshCw size={14} className="spin-icon" />
-              ) : (
-                <Play size={14} />
-              )}
-              {isSpinningUp ? "啟動中..." : "啟動 Python Engine"}
-            </button>
-            <button className="sample-btn" onClick={onCheckHealth}>
-              <RefreshCw size={14} /> 測試連線
-            </button>
-            <button
-              className="sample-btn"
-              onClick={() => setEngineUrl(DEFAULT_ENGINE_URL)}
-              title="重設為預設地址 (http://127.0.0.1:8000)"
-            >
-              <RotateCcw size={14} /> 重設預設
-            </button>
-          </div>
-        </div>
-
-        {spinError && (
-          <div className="error-banner" style={{ marginTop: 10 }}>
-            <AlertCircle size={16} /> {spinError}
-          </div>
-        )}
-
         {/* Engine Status Banner */}
         <div className="status-banner-box">
-          {engineState === "connected" && (
+          {isReady && (
             <div className="status-item success">
               <CheckCircle2 size={18} />
               <div>
-                <b>引擎連線成功</b> — Version: {health?.version || "0.1.0"} | Backend: {health?.backend || "onnx"}
+                <b>引擎已就緒</b>
               </div>
             </div>
           )}
-          {engineState === "connecting" && (
+          {(status?.phase === "downloading" || status?.phase === "loading" || status?.phase === "idle" || !status) && (
             <div className="status-item warning">
               <RefreshCw size={18} className="spin-icon" />
               <div>
-                <b>正在與本地引擎通訊...</b> （按上方「啟動 Python Engine」或於 CLI 執行 <code>.venv/bin/python3 -m canto_tts.api.app</code>）
+                <b>引擎啟動中 / 下載模型中...</b>
               </div>
             </div>
           )}
-          {engineState === "disconnected" && (
+          {status?.phase === "error" && (
             <div className="status-item danger">
               <AlertCircle size={18} />
               <div>
-                <b>未偵測到本地引擎連線</b> — 按上方「啟動 Python Engine」按鈕開啟背景服務
+                <b>引擎錯誤：</b> {status.message || "未知錯誤"}
               </div>
+            </div>
+          )}
+        </div>
+
+        {/* Model Update Check */}
+        <div className="setting-item" style={{ marginTop: 16 }}>
+          <label className="setting-label">模型更新：</label>
+          <div className="input-with-button">
+            <button 
+              className="sample-btn" 
+              onClick={handleCheckModelUpdate}
+              disabled={!isReady || checkingUpdate}
+            >
+              {checkingUpdate ? (
+                <RefreshCw size={14} className="spin-icon" />
+              ) : (
+                <RefreshCw size={14} />
+              )}
+              {checkingUpdate ? "檢查中..." : "檢查模型更新"}
+            </button>
+            {updateStatus?.update_available && (
+              <button 
+                className="sample-btn" 
+                onClick={handleApplyModelUpdate}
+                disabled={!isReady || applyingUpdate}
+                style={{ marginLeft: 8 }}
+              >
+                {applyingUpdate ? (
+                  <RefreshCw size={14} className="spin-icon" />
+                ) : null}
+                {applyingUpdate ? "更新中..." : `立即更新 (${updateStatus.latest_revision?.slice(0, 8)})`}
+              </button>
+            )}
+          </div>
+          {updateError && (
+            <div className="status-item danger" style={{ marginTop: 8 }}>
+              <AlertCircle size={16} /> <span>{updateError}</span>
+            </div>
+          )}
+          {updateStatus && !updateStatus.update_available && !checkingUpdate && (
+            <div className="status-item success" style={{ marginTop: 8 }}>
+              <CheckCircle2 size={16} /> <span>已是最新版本</span>
             </div>
           )}
         </div>
@@ -203,13 +211,39 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           </div>
           <div className="info-box">
             <span className="box-title">Inference Runtime</span>
-            <span className="box-value">ONNX Runtime (CPU-first)</span>
+            <span className="box-value">ONNX Runtime (Rust, CPU)</span>
           </div>
           <div className="info-box">
             <span className="box-title">G2P Engine</span>
             <span className="box-value">canto-hk-g2p (Jyutping)</span>
           </div>
         </div>
+
+        {/* Model Info from Status */}
+        {status && (
+          <div className="info-grid" style={{ marginTop: 12 }}>
+            <div className="info-box">
+              <span className="box-title">模型版本</span>
+              <span className="box-value">
+                {status.model_revision === "local" 
+                  ? "local" 
+                  : status.model_revision?.slice(0, 8) || "未知"}
+              </span>
+            </div>
+            <div className="info-box">
+              <span className="box-title">模型目錄</span>
+              <span className="box-value">{status.model_dir || "未下載"}</span>
+            </div>
+            <div className="info-box">
+              <span className="box-title">應用程式版本</span>
+              <span className="box-value">{status.app_version}</span>
+            </div>
+            <div className="info-box">
+              <span className="box-title">Backend</span>
+              <span className="box-value">{status.backend}</span>
+            </div>
+          </div>
+        )}
 
         <div className="hardware-notice">
           <CheckCircle2 size={16} color="#00ff88" />

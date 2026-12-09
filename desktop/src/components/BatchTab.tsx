@@ -19,10 +19,19 @@ import {
   ChevronRight,
 } from "lucide-react";
 import JSZip from "jszip";
-import { synthesize, type SynthesizeParams, type SampleMode } from "../api";
+import {
+  synthesize,
+  cancelSynthesis,
+  onSynthProgress,
+  newRequestId,
+  cmdErrorMessage,
+  isCancelled,
+  type SampleMode,
+  type QualityMode,
+} from "../api";
 
 interface BatchTabProps {
-  engineUrl: string;
+  engineReady: boolean;
 }
 
 export interface BatchItem {
@@ -39,18 +48,14 @@ const STORAGE_KEY_BATCH_CONFIG = "canto_tts_batch_config";
 const STORAGE_KEY_STUDIO_CONFIG = "canto_tts_studio_config";
 
 export interface BatchConfig {
-  qualityMode: string;
+  qualityMode: QualityMode;
   maxAttempts: number;
-  bestOfN: number;
-  asrBackend: string;
   sampleMode: SampleMode;
 }
 
 const DEFAULT_BATCH_CONFIG: BatchConfig = {
   qualityMode: "duration_filter",
   maxAttempts: 3,
-  bestOfN: 4,
-  asrBackend: "whisper",
   sampleMode: "fixed",
 };
 
@@ -77,29 +82,18 @@ function getInitialBatchConfig(): BatchConfig {
 
   return {
     qualityMode:
-      typeof batchConfig.qualityMode === "string"
+      batchConfig.qualityMode === "none" || batchConfig.qualityMode === "duration_filter"
         ? batchConfig.qualityMode
-        : typeof studioConfig.qualityMode === "string"
+        : studioConfig.qualityMode === "none" || studioConfig.qualityMode === "duration_filter"
         ? studioConfig.qualityMode
         : DEFAULT_BATCH_CONFIG.qualityMode,
-    maxAttempts:
+    maxAttempts: Math.max(1, Math.min(8,
       typeof batchConfig.maxAttempts === "number" && !isNaN(batchConfig.maxAttempts)
         ? batchConfig.maxAttempts
         : typeof studioConfig.maxAttempts === "number" && !isNaN(studioConfig.maxAttempts)
         ? studioConfig.maxAttempts
-        : DEFAULT_BATCH_CONFIG.maxAttempts,
-    bestOfN:
-      typeof batchConfig.bestOfN === "number" && !isNaN(batchConfig.bestOfN)
-        ? batchConfig.bestOfN
-        : typeof studioConfig.bestOfN === "number" && !isNaN(studioConfig.bestOfN)
-        ? studioConfig.bestOfN
-        : DEFAULT_BATCH_CONFIG.bestOfN,
-    asrBackend:
-      typeof batchConfig.asrBackend === "string"
-        ? batchConfig.asrBackend
-        : typeof studioConfig.asrBackend === "string"
-        ? studioConfig.asrBackend
-        : DEFAULT_BATCH_CONFIG.asrBackend,
+        : DEFAULT_BATCH_CONFIG.maxAttempts
+    )),
     sampleMode:
       batchConfig.sampleMode === "fixed" || batchConfig.sampleMode === "full" || batchConfig.sampleMode === "greedy"
         ? batchConfig.sampleMode
@@ -208,7 +202,7 @@ function formatSrtTime(totalSec: number): string {
   return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")},${String(millis).padStart(3, "0")}`;
 }
 
-export const BatchTab: React.FC<BatchTabProps> = ({ engineUrl }) => {
+export const BatchTab: React.FC<BatchTabProps> = ({ engineReady }) => {
   const [fileName, setFileName] = useState<string | null>(null);
   const [items, setItems] = useState<BatchItem[]>([]);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
@@ -217,24 +211,22 @@ export const BatchTab: React.FC<BatchTabProps> = ({ engineUrl }) => {
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [isZipping, setIsZipping] = useState<boolean>(false);
 
-  const [qualityMode, setQualityMode] = useState<string>(() => getInitialBatchConfig().qualityMode);
+  const [qualityMode, setQualityMode] = useState<QualityMode>(() => getInitialBatchConfig().qualityMode);
   const [maxAttempts, setMaxAttempts] = useState<number>(() => getInitialBatchConfig().maxAttempts);
-  const [bestOfN, setBestOfN] = useState<number>(() => getInitialBatchConfig().bestOfN);
-  const [asrBackend, setAsrBackend] = useState<string>(() => getInitialBatchConfig().asrBackend);
   const [sampleMode, setSampleMode] = useState<SampleMode>(() => getInitialBatchConfig().sampleMode);
   const [isQualityCollapsed, setIsQualityCollapsed] = useState<boolean>(true);
+  const [cancelling, setCancelling] = useState<boolean>(false);
+  const [chunkProgress, setChunkProgress] = useState<{ chunk: number; n_chunks: number } | null>(null);
 
   // Sync batch configuration updates to localStorage
   useEffect(() => {
     const config: BatchConfig = {
       qualityMode,
       maxAttempts,
-      bestOfN,
-      asrBackend,
       sampleMode,
     };
     localStorage.setItem(STORAGE_KEY_BATCH_CONFIG, JSON.stringify(config));
-  }, [qualityMode, maxAttempts, bestOfN, asrBackend, sampleMode]);
+  }, [qualityMode, maxAttempts, sampleMode]);
 
   // quality= redraws are pointless against a deterministic draw (every
   // redraw reproduces the same output) — the backend rejects this
@@ -247,14 +239,38 @@ export const BatchTab: React.FC<BatchTabProps> = ({ engineUrl }) => {
 
   const cancelRef = useRef<boolean>(false);
   const objectUrlsRef = useRef<Set<string>>(new Set());
+  const currentRequestIdRef = useRef<string | null>(null);
 
-  // Clean up blob URLs on unmount
+  // Clean up blob URLs on unmount; stop any running batch (the backend
+  // accepts one synthesis at a time, so an orphaned loop would block Studio).
   useEffect(() => {
     return () => {
+      cancelRef.current = true;
+      if (currentRequestIdRef.current) {
+        cancelSynthesis(currentRequestIdRef.current).catch(() => {});
+      }
       objectUrlsRef.current.forEach((url) => {
         URL.revokeObjectURL(url);
       });
       objectUrlsRef.current.clear();
+    };
+  }, []);
+
+  // Listen for synthesis progress events
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    onSynthProgress((p) => {
+      if (currentRequestIdRef.current === p.request_id) {
+        setChunkProgress({ chunk: p.chunk, n_chunks: p.n_chunks });
+      }
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      cancelled = true;
+      if (unlisten) unlisten();
     };
   }, []);
 
@@ -307,17 +323,22 @@ export const BatchTab: React.FC<BatchTabProps> = ({ engineUrl }) => {
   // Synthesize single item
   const synthesizeSingleItem = useCallback(
     async (item: BatchItem): Promise<BatchItem> => {
-      const params: SynthesizeParams = {
+      const requestId = newRequestId();
+      currentRequestIdRef.current = requestId;
+      setChunkProgress(null);
+
+      const args = {
+        request_id: requestId,
         text: item.text,
+        sample_mode: sampleMode,
         quality: qualityMode,
         max_attempts: maxAttempts,
-        best_of_n: bestOfN,
-        asr_backend: asrBackend,
-        sample_mode: sampleMode,
+        seed: null,
+        ref_audio_path: null,
       };
 
       try {
-        const result = await synthesize(params, engineUrl);
+        const result = await synthesize(args);
         const url = URL.createObjectURL(result.audioBlob);
         objectUrlsRef.current.add(url);
         return {
@@ -325,19 +346,25 @@ export const BatchTab: React.FC<BatchTabProps> = ({ engineUrl }) => {
           status: "done",
           blob: result.audioBlob,
           audioUrl: url,
-          latencyMs: result.latencyMs,
+          latencyMs: result.meta.latency_ms,
           error: undefined,
         };
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
+        if (isCancelled(err)) {
+          return { ...item, status: "pending", error: undefined };
+        }
+        const msg = cmdErrorMessage(err);
         return {
           ...item,
           status: "error",
           error: msg,
         };
+      } finally {
+        currentRequestIdRef.current = null;
+        setChunkProgress(null);
       }
     },
-    [engineUrl, qualityMode, maxAttempts, bestOfN, asrBackend, sampleMode]
+    [qualityMode, maxAttempts, sampleMode]
   );
 
   // Single Item Manual Retry
@@ -361,6 +388,7 @@ export const BatchTab: React.FC<BatchTabProps> = ({ engineUrl }) => {
 
     const completedBlobs: Blob[] = [];
 
+    try {
     for (let i = 0; i < items.length; i++) {
       if (cancelRef.current) break;
 
@@ -380,6 +408,9 @@ export const BatchTab: React.FC<BatchTabProps> = ({ engineUrl }) => {
       setItems((prev) =>
         prev.map((item, idx) => (idx === i ? updatedItem : item))
       );
+
+      // Break after cancelled item; remaining items stay pending
+      if (cancelRef.current) break;
     }
 
     if (completedBlobs.length > 0) {
@@ -392,14 +423,21 @@ export const BatchTab: React.FC<BatchTabProps> = ({ engineUrl }) => {
         // Concatenation error handled silently
       }
     }
-
-    setIsProcessing(false);
+    } finally {
+      // isProcessing stays true until the loop has really exited, so a
+      // restart can never overlap a still-running cancelled loop.
+      setIsProcessing(false);
+      setCancelling(false);
+    }
   };
 
   // Cancel Batch Processing
   const cancelBatchProcessing = () => {
     cancelRef.current = true;
-    setIsProcessing(false);
+    if (currentRequestIdRef.current) {
+      cancelSynthesis(currentRequestIdRef.current).catch(() => {});
+    }
+    setCancelling(true);
   };
 
   // Export 1: ZIP of Split Sentence WAVs
@@ -635,12 +673,11 @@ export const BatchTab: React.FC<BatchTabProps> = ({ engineUrl }) => {
                   <label className="control-label">Quality 模式：</label>
                   <select
                     value={qualityMode}
-                    onChange={(e) => setQualityMode(e.target.value)}
+                    onChange={(e) => setQualityMode(e.target.value as QualityMode)}
                     className="select-input"
                   >
                     <option value="none">Single Draw (最快，冇重試)</option>
                     <option value="duration_filter">預設 Duration Filter (防截斷/防循環)</option>
-                    <option value="best_of_n">Best-of-N (ASR 重新排序)</option>
                   </select>
                 </div>
 
@@ -650,39 +687,12 @@ export const BatchTab: React.FC<BatchTabProps> = ({ engineUrl }) => {
                     <input
                       type="number"
                       min={1}
-                      max={10}
+                      max={8}
                       value={maxAttempts}
-                      onChange={(e) => setMaxAttempts(Number(e.target.value))}
+                      onChange={(e) => setMaxAttempts(Math.min(8, Math.max(1, Math.round(Number(e.target.value)) || 1)))}
                       className="number-input"
                     />
                   </div>
-                )}
-
-                {qualityMode === "best_of_n" && (
-                  <>
-                    <div className="control-group">
-                      <label className="control-label">Candidate N：</label>
-                      <input
-                        type="number"
-                        min={2}
-                        max={8}
-                        value={bestOfN}
-                        onChange={(e) => setBestOfN(Number(e.target.value))}
-                        className="number-input"
-                      />
-                    </div>
-                    <div className="control-group">
-                      <label className="control-label">ASR Backend：</label>
-                      <select
-                        value={asrBackend}
-                        onChange={(e) => setAsrBackend(e.target.value)}
-                        className="select-input"
-                      >
-                        <option value="whisper">Whisper Small (Torch-free, 準確)</option>
-                        <option value="sensevoice">SenseVoice (快速)</option>
-                      </select>
-                    </div>
-                  </>
                 )}
               </div>
             )}
@@ -700,6 +710,11 @@ export const BatchTab: React.FC<BatchTabProps> = ({ engineUrl }) => {
                 />
               </div>
               <span className="progress-text">{progressPercent}%</span>
+              {isProcessing && chunkProgress && (
+                <span className="progress-text" style={{ marginLeft: "8px", fontSize: "0.85rem", color: "#94a3b8" }}>
+                  第 {chunkProgress.chunk + 1}/{chunkProgress.n_chunks} 段
+                </span>
+              )}
             </div>
 
             <div className="batch-btn-group">
@@ -707,14 +722,15 @@ export const BatchTab: React.FC<BatchTabProps> = ({ engineUrl }) => {
                 <button
                   className="sample-btn danger-btn"
                   onClick={cancelBatchProcessing}
+                  disabled={cancelling}
                 >
-                  <XCircle size={16} /> 停止批次處理
+                  <XCircle size={16} /> {cancelling ? "正在停止..." : "停止批次處理"}
                 </button>
               ) : (
                 <button
                   className="synthesize-btn"
                   onClick={startBatchProcessing}
-                  disabled={items.length === 0}
+                  disabled={items.length === 0 || !engineReady}
                 >
                   <Play size={16} /> 開始全自動批次生成
                 </button>

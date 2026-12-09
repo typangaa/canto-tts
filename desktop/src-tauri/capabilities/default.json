@@ -2,21 +2,13 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Capability for the main window",
-  "windows": ["main"],
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:default",
     "opener:default",
-    "shell:default",
     "updater:default",
-    "process:allow-restart",
-    {
-      "identifier": "shell:allow-execute",
-      "allow": [
-        {
-          "name": "bin/canto-tts-sidecar",
-          "sidecar": true
-        }
-      ]
-    }
+    "process:allow-restart"
   ]
 }

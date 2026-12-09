@@ -15,12 +15,25 @@ import {
   ChevronUp,
   Gauge,
 } from "lucide-react";
-import { synthesize, synthesizeWithClone, phonemize, type SynthesizeParams, type SynthesizeCloneParams, type SampleMode } from "../api";
+import {
+  synthesize,
+  phonemize,
+  saveReferenceAudio,
+  cancelSynthesis,
+  onSynthProgress,
+  newRequestId,
+  cmdErrorMessage,
+  isCancelled,
+  type SampleMode,
+  type QualityMode,
+  type SynthMeta,
+  type SynthProgressEvent,
+} from "../api";
 import { exportAudio, downloadBlob } from "../utils/audioExporter";
 import { VoiceRecorder } from "./VoiceRecorder";
 
 interface StudioTabProps {
-  engineUrl: string;
+  engineReady: boolean;
 }
 
 const PRESET_SAMPLES = [
@@ -33,10 +46,8 @@ const PRESET_SAMPLES = [
 const STORAGE_KEY_STUDIO_CONFIG = "canto_tts_studio_config";
 
 interface StudioConfig {
-  qualityMode: string;
+  qualityMode: QualityMode;
   maxAttempts: number;
-  bestOfN: number;
-  asrBackend: string;
   sampleMode: SampleMode;
 }
 
@@ -47,8 +58,6 @@ interface StudioConfig {
 const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   qualityMode: "duration_filter",
   maxAttempts: 3,
-  bestOfN: 4,
-  asrBackend: "whisper",
   sampleMode: "fixed",
 };
 
@@ -57,11 +66,17 @@ function getInitialStudioConfig(): StudioConfig {
     const raw = localStorage.getItem(STORAGE_KEY_STUDIO_CONFIG);
     if (raw) {
       const parsed = JSON.parse(raw);
+      // Tolerate old configs: unknown keys are ignored, removed legacy modes
+      // fall back to the default quality mode.
       return {
-        qualityMode: typeof parsed.qualityMode === "string" ? parsed.qualityMode : DEFAULT_STUDIO_CONFIG.qualityMode,
-        maxAttempts: typeof parsed.maxAttempts === "number" && !isNaN(parsed.maxAttempts) ? parsed.maxAttempts : DEFAULT_STUDIO_CONFIG.maxAttempts,
-        bestOfN: typeof parsed.bestOfN === "number" && !isNaN(parsed.bestOfN) ? parsed.bestOfN : DEFAULT_STUDIO_CONFIG.bestOfN,
-        asrBackend: typeof parsed.asrBackend === "string" ? parsed.asrBackend : DEFAULT_STUDIO_CONFIG.asrBackend,
+        qualityMode:
+          parsed.qualityMode === "none" || parsed.qualityMode === "duration_filter"
+            ? parsed.qualityMode
+            : DEFAULT_STUDIO_CONFIG.qualityMode,
+        maxAttempts:
+          typeof parsed.maxAttempts === "number" && !isNaN(parsed.maxAttempts)
+            ? Math.min(8, Math.max(1, Math.round(parsed.maxAttempts)))
+            : DEFAULT_STUDIO_CONFIG.maxAttempts,
         sampleMode:
           parsed.sampleMode === "fixed" || parsed.sampleMode === "full" || parsed.sampleMode === "greedy"
             ? parsed.sampleMode
@@ -74,12 +89,10 @@ function getInitialStudioConfig(): StudioConfig {
   return DEFAULT_STUDIO_CONFIG;
 }
 
-export const StudioTab: React.FC<StudioTabProps> = ({ engineUrl }) => {
+export const StudioTab: React.FC<StudioTabProps> = ({ engineReady }) => {
   const [inputText, setInputText] = useState<string>("多謝晒，今日天氣幾好。");
-  const [qualityMode, setQualityMode] = useState<string>(() => getInitialStudioConfig().qualityMode);
+  const [qualityMode, setQualityMode] = useState<QualityMode>(() => getInitialStudioConfig().qualityMode);
   const [maxAttempts, setMaxAttempts] = useState<number>(() => getInitialStudioConfig().maxAttempts);
-  const [bestOfN, setBestOfN] = useState<number>(() => getInitialStudioConfig().bestOfN);
-  const [asrBackend, setAsrBackend] = useState<string>(() => getInitialStudioConfig().asrBackend);
   const [sampleMode, setSampleMode] = useState<SampleMode>(() => getInitialStudioConfig().sampleMode);
 
   // Sync studio configuration updates to localStorage
@@ -87,12 +100,10 @@ export const StudioTab: React.FC<StudioTabProps> = ({ engineUrl }) => {
     const config: StudioConfig = {
       qualityMode,
       maxAttempts,
-      bestOfN,
-      asrBackend,
       sampleMode,
     };
     localStorage.setItem(STORAGE_KEY_STUDIO_CONFIG, JSON.stringify(config));
-  }, [qualityMode, maxAttempts, bestOfN, asrBackend, sampleMode]);
+  }, [qualityMode, maxAttempts, sampleMode]);
 
   // quality= redraws are pointless against a deterministic draw (every
   // redraw reproduces the same output) — the backend rejects this
@@ -107,6 +118,9 @@ export const StudioTab: React.FC<StudioTabProps> = ({ engineUrl }) => {
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [phonemes, setPhonemes] = useState<string>("");
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
+  const [synthMeta, setSynthMeta] = useState<SynthMeta | null>(null);
+  const [progress, setProgress] = useState<SynthProgressEvent | null>(null);
+  const currentRequestIdRef = useRef<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Voice Cloning State
@@ -215,49 +229,61 @@ export const StudioTab: React.FC<StudioTabProps> = ({ engineUrl }) => {
     }
     const timer = setTimeout(async () => {
       try {
-        const res = await phonemize(inputText, engineUrl);
+        const res = await phonemize(inputText);
         setPhonemes(res);
       } catch {
         // Silent catch for live phonemize preview
       }
     }, 350);
     return () => clearTimeout(timer);
-  }, [inputText, engineUrl]);
+  }, [inputText]);
+
+  // Follow synth-progress events; only keep events for the current request.
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let cancelled = false;
+    onSynthProgress((p) => {
+      if (p.request_id === currentRequestIdRef.current) setProgress(p);
+    }).then((fn) => {
+      // The promise may resolve after unmount — clean up immediately then.
+      if (cancelled) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      cancelled = true;
+      if (unlisten) unlisten();
+    };
+  }, []);
 
   const isSynthesizingRef = useRef(false);
+  const userCancelledRef = useRef(false);
 
   // Synthesize Handler
   const handleSynthesize = useCallback(async () => {
-    if (!inputText.trim() || isSynthesizingRef.current) return;
+    if (!engineReady || !inputText.trim() || isSynthesizingRef.current) return;
     isSynthesizingRef.current = true;
+    userCancelledRef.current = false;
     setIsSynthesizing(true);
     setErrorMessage(null);
 
-    try {
-      let result;
-      if (refAudioFile) {
-        const cloneParams: SynthesizeCloneParams = {
-          text: inputText.trim(),
-          refAudioFile,
-          quality: qualityMode,
-          max_attempts: maxAttempts,
-          best_of_n: bestOfN,
-          asr_backend: asrBackend,
-          sample_mode: sampleMode,
-        };
-        result = await synthesizeWithClone(cloneParams, engineUrl);
-      } else {
-        const params: SynthesizeParams = {
-          text: inputText.trim(),
-          quality: qualityMode,
-          max_attempts: maxAttempts,
-          best_of_n: bestOfN,
-          asr_backend: asrBackend,
-          sample_mode: sampleMode,
-        };
-        result = await synthesize(params, engineUrl);
-      }
+    const requestId = newRequestId();
+    currentRequestIdRef.current = requestId;
+    setProgress(null);
 
+    try {
+      const refPath = refAudioFile ? await saveReferenceAudio(refAudioFile) : null;
+      if (userCancelledRef.current) return;
+      const result = await synthesize({
+        request_id: requestId,
+        text: inputText.trim(),
+        sample_mode: sampleMode,
+        quality: qualityMode,
+        max_attempts: maxAttempts,
+        seed: null,
+        ref_audio_path: refPath,
+      });
+
+      if (userCancelledRef.current) return;
       // Clean up previous blob URL to prevent browser memory leaks
       if (prevAudioUrlRef.current) {
         URL.revokeObjectURL(prevAudioUrlRef.current);
@@ -269,16 +295,21 @@ export const StudioTab: React.FC<StudioTabProps> = ({ engineUrl }) => {
       setPlaybackSpeed(1.0);
       setAudioUrl(newUrl);
 
-      if (result.phonemes) setPhonemes(result.phonemes);
-      setLatencyMs(result.latencyMs);
+      if (result.meta.phonemes) setPhonemes(result.meta.phonemes);
+      setLatencyMs(result.meta.latency_ms);
+      setSynthMeta(result.meta);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setErrorMessage(msg || "語音生成失敗，請檢查引擎連線。");
+      // A cancelled request is a user action, not an error — stay silent.
+      if (!isCancelled(err)) {
+        setErrorMessage(cmdErrorMessage(err));
+      }
     } finally {
+      currentRequestIdRef.current = null;
+      setProgress(null);
       isSynthesizingRef.current = false;
       setIsSynthesizing(false);
     }
-  }, [inputText, refAudioFile, qualityMode, maxAttempts, bestOfN, asrBackend, sampleMode, engineUrl]);
+  }, [engineReady, inputText, refAudioFile, qualityMode, maxAttempts, sampleMode]);
 
   // Keyboard shortcut Ctrl+Enter or Cmd+Enter to synthesize
   useEffect(() => {
@@ -518,12 +549,11 @@ export const StudioTab: React.FC<StudioTabProps> = ({ engineUrl }) => {
             <label className="control-label">Quality 模式：</label>
             <select
               value={qualityMode}
-              onChange={(e) => setQualityMode(e.target.value)}
+              onChange={(e) => setQualityMode(e.target.value as QualityMode)}
               className="select-input"
             >
               <option value="none">Single Draw (最快，冇重試)</option>
-              <option value="duration_filter">預設 Duration Filter (防截斷/防循環)</option>
-              <option value="best_of_n">Best-of-N (ASR 重新排序)</option>
+              <option value="duration_filter">Duration Filter (防截斷/防循環)</option>
             </select>
           </div>
 
@@ -533,45 +563,18 @@ export const StudioTab: React.FC<StudioTabProps> = ({ engineUrl }) => {
               <input
                 type="number"
                 min={1}
-                max={10}
+                max={8}
                 value={maxAttempts}
-                onChange={(e) => setMaxAttempts(Number(e.target.value))}
+                onChange={(e) => setMaxAttempts(Math.min(8, Math.max(1, Math.round(Number(e.target.value)) || 1)))}
                 className="number-input"
               />
             </div>
           )}
 
-          {qualityMode === "best_of_n" && (
-            <>
-              <div className="control-group">
-                <label className="control-label">Candidate N：</label>
-                <input
-                  type="number"
-                  min={2}
-                  max={8}
-                  value={bestOfN}
-                  onChange={(e) => setBestOfN(Number(e.target.value))}
-                  className="number-input"
-                />
-              </div>
-              <div className="control-group">
-                <label className="control-label">ASR Backend：</label>
-                <select
-                  value={asrBackend}
-                  onChange={(e) => setAsrBackend(e.target.value)}
-                  className="select-input"
-                >
-                  <option value="whisper">Whisper Small (Torch-free, 準確)</option>
-                  <option value="sensevoice">SenseVoice (快速)</option>
-                </select>
-              </div>
-            </>
-          )}
-
           <button
             className="synthesize-btn"
             onClick={handleSynthesize}
-            disabled={isSynthesizing || !inputText.trim()}
+            disabled={isSynthesizing || !engineReady || !inputText.trim()}
             style={refAudioFile ? {
               background: "linear-gradient(135deg, #00f2fe 0%, #4facfe 100%)",
               color: "#000",
@@ -589,7 +592,26 @@ export const StudioTab: React.FC<StudioTabProps> = ({ engineUrl }) => {
               </>
             )}
           </button>
+
+          {isSynthesizing && (
+            <button
+              className="sample-btn danger-btn"
+              onClick={() => {
+                userCancelledRef.current = true;
+                cancelSynthesis(currentRequestIdRef.current ?? undefined);
+              }}
+            >
+              <X size={14} /> 取消
+            </button>
+          )}
         </div>
+
+        {isSynthesizing && progress && (
+          <div style={{ fontSize: "0.8rem", opacity: 0.6, marginTop: 8 }}>
+            第 {progress.chunk + 1}/{progress.n_chunks} 段 · frame {progress.frame}/{progress.max_frames}
+            {progress.max_draws > 1 ? ` · draw ${progress.draw}/${progress.max_draws}` : ""}
+          </div>
+        )}
 
         {errorMessage && (
           <div className="error-banner">
@@ -607,6 +629,15 @@ export const StudioTab: React.FC<StudioTabProps> = ({ engineUrl }) => {
             </div>
             {latencyMs !== null && (
               <span className="latency-tag">耗時: {latencyMs} ms</span>
+            )}
+            {synthMeta && (
+              <>
+                <span className="latency-tag">Seed: {synthMeta.seed}</span>
+                <span className="latency-tag">時長: {synthMeta.duration_s.toFixed(2)} s</span>
+                {synthMeta.truncated && (
+                  <span className="latency-tag" style={{ color: "#f5a623" }}>輸出可能被截斷</span>
+                )}
+              </>
             )}
           </div>
 

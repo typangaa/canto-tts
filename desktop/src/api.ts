@@ -1,210 +1,228 @@
-// src/api.ts — canto-tts engine API client with X-Canto-Auth-Token IPC security support
+// src/api.ts — thin invoke/listen wrappers for the native Rust engine (see D2 contract).
 
-export const DEFAULT_ENGINE_URL = "http://127.0.0.1:8000";
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-export interface HealthStatus {
-  status: string;
-  version: string;
-  backend: string;
-  model_loaded?: boolean;
-  model_dir?: string | null;
-}
-
-// "fixed" (fastest, RTF ~0.4, but duration varies run to run — the engine's
-// own sample-length decision is randomized and not tunable in this mode),
-// "full" (~2.5-3x slower, but duration variance measured ~3.6x tighter),
-// "greedy" (fully deterministic — same text+voice always renders byte-identical).
+// "fixed" (fastest, but duration varies run to run), "full" (slower, tighter duration
+// variance), "greedy" (fully deterministic).
 export type SampleMode = "fixed" | "full" | "greedy";
+export type QualityMode = "none" | "duration_filter";
 
-export interface SynthesizeParams {
-  text: string;
-  quality: string | null;
-  max_attempts: number;
-  best_of_n: number;
-  asr_backend: string;
-  sample_mode: SampleMode;
+export type CmdErrorCode =
+  | "cancelled"
+  | "empty_text"
+  | "invalid_options"
+  | "unsupported_audio"
+  | "reference_too_short"
+  | "empty_generation"
+  | "not_ready"
+  | "busy"
+  | "download"
+  | "io"
+  | "model"
+  | "internal";
+
+export interface CmdError {
+  code: CmdErrorCode;
+  message: string;
 }
 
-export interface SynthesizeCloneParams {
-  text: string;
-  refAudioFile: File;
-  quality: string | null;
-  max_attempts: number;
-  best_of_n: number;
-  asr_backend: string;
-  sample_mode: SampleMode;
+export type EnginePhase = "idle" | "downloading" | "loading" | "ready" | "error";
+
+export interface EngineStatus {
+  phase: EnginePhase;
+  message: string | null;
+  model_revision: string | null;
+  model_dir: string | null;
+  app_version: string;
+  backend: "rust-ort";
 }
 
-export interface SynthesizeResult {
-  audioBlob: Blob;
+export interface ModelDownloadEvent {
+  file: string;
+  file_index: number;
+  n_files: number;
+  downloaded_bytes: number;
+  total_bytes: number;
+}
+
+export interface SynthProgressEvent {
+  request_id: string;
+  chunk: number;
+  n_chunks: number;
+  draw: number;
+  max_draws: number;
+  frame: number;
+  max_frames: number;
+  phase: "preparing" | "generating" | "decoding" | "done";
+}
+
+export interface SynthArgs {
+  request_id: string;
+  text: string;
+  sample_mode: SampleMode;
+  quality: QualityMode;
+  max_attempts: number;
+  seed: number | null;
+  ref_audio_path: string | null;
+}
+
+export interface SynthChunkMeta {
+  text: string;
+  phoneme: string;
+  duration_s: number;
+  expected_s: number | null;
+  draws: number;
+  truncated: boolean;
+}
+
+export interface SynthMeta {
+  request_id: string;
   phonemes: string;
-  latencyMs: number;
-  qualityMode: string;
-  sampleMode: string;
+  latency_ms: number;
+  seed: number;
+  sample_rate: number;
+  channels: number;
+  duration_s: number;
+  truncated: boolean;
+  sample_mode: string;
+  quality: string;
+  chunks: SynthChunkMeta[];
 }
 
-function buildHeaders(authToken?: string): Record<string, string> {
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-  if (authToken) {
-    headers["X-Canto-Auth-Token"] = authToken;
-  }
-  return headers;
+export interface SynthResult {
+  audioBlob: Blob;
+  meta: SynthMeta;
 }
 
-export async function checkHealth(engineUrl = DEFAULT_ENGINE_URL): Promise<HealthStatus> {
-  const res = await fetch(`${engineUrl}/health`);
-  if (!res.ok) throw new Error(`Health check failed: ${res.status}`);
-  return await res.json();
-}
-
-export interface ModelVersionStatus {
+export interface ModelUpdateStatus {
   current_revision: string | null;
   latest_revision: string | null;
   update_available: boolean;
-  error?: string;
 }
 
-export async function checkModelVersion(engineUrl = DEFAULT_ENGINE_URL): Promise<ModelVersionStatus> {
-  const res = await fetch(`${engineUrl}/model-version`);
-  if (!res.ok) throw new Error(`Model version check failed: ${res.status}`);
-  return await res.json();
+export function isTauri(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-export async function phonemize(
-  text: string,
-  engineUrl = DEFAULT_ENGINE_URL,
-  authToken?: string
-): Promise<string> {
+export function isCmdError(e: unknown): e is CmdError {
+  return (
+    typeof e === "object" &&
+    e !== null &&
+    typeof (e as CmdError).code === "string" &&
+    typeof (e as CmdError).message === "string"
+  );
+}
+
+export function cmdErrorMessage(e: unknown): string {
+  if (isCmdError(e)) return e.message;
+  if (e instanceof Error) return e.message;
+  return String(e);
+}
+
+export function isCancelled(e: unknown): boolean {
+  return isCmdError(e) && e.code === "cancelled";
+}
+
+/** Parse `[u32 LE meta_len][meta JSON][WAV bytes]` into a Blob + metadata. */
+export function parseSynthResponse(buf: ArrayBuffer): SynthResult {
+  const view = new DataView(buf);
+  const metaLen = view.getUint32(0, true);
+  const metaBytes = new Uint8Array(buf, 4, metaLen);
+  const meta = JSON.parse(new TextDecoder("utf-8").decode(metaBytes)) as SynthMeta;
+  const wav = buf.slice(4 + metaLen);
+  return { audioBlob: new Blob([wav], { type: "audio/wav" }), meta };
+}
+
+export function startEngine(): Promise<void> {
+  return invoke<void>("start_engine");
+}
+
+export function getEngineStatus(): Promise<EngineStatus> {
+  return invoke<EngineStatus>("get_engine_status");
+}
+
+export function onEngineStatus(cb: (s: EngineStatus) => void): Promise<UnlistenFn> {
+  return listen<EngineStatus>("engine-status", (e) => cb(e.payload));
+}
+
+export function onModelDownload(cb: (d: ModelDownloadEvent) => void): Promise<UnlistenFn> {
+  return listen<ModelDownloadEvent>("model-download", (e) => cb(e.payload));
+}
+
+export function onSynthProgress(cb: (p: SynthProgressEvent) => void): Promise<UnlistenFn> {
+  return listen<SynthProgressEvent>("synth-progress", (e) => cb(e.payload));
+}
+
+export async function synthesize(args: SynthArgs): Promise<SynthResult> {
+  const buf = await invoke<ArrayBuffer>("synthesize", { args });
+  return parseSynthResponse(buf);
+}
+
+export function cancelSynthesis(requestId?: string): Promise<void> {
+  return invoke<void>("cancel_synthesis", { requestId });
+}
+
+export async function phonemize(text: string): Promise<string> {
   if (!text.trim()) return "";
-  const res = await fetch(`${engineUrl}/phonemize`, {
-    method: "POST",
-    headers: buildHeaders(authToken),
-    body: JSON.stringify({ text }),
-  });
-  if (!res.ok) throw new Error("Phonemize failed");
-  const data = await res.json();
-  return data.phonemes || "";
+  return await invoke<string>("phonemize", { text });
 }
 
-export async function synthesize(
-  params: SynthesizeParams,
-  engineUrl = DEFAULT_ENGINE_URL,
-  authToken?: string
-): Promise<SynthesizeResult> {
-  const res = await fetch(`${engineUrl}/synthesize`, {
-    method: "POST",
-    headers: buildHeaders(authToken),
-    body: JSON.stringify({
-      text: params.text,
-      quality: params.quality === "none" ? null : params.quality,
-      max_attempts: params.max_attempts,
-      best_of_n: params.best_of_n,
-      asr_backend: params.asr_backend,
-      sample_mode: params.sample_mode,
-    }),
-  });
-
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: `Server error ${res.status}` }));
-    throw new Error(err.detail || `Server returned ${res.status}`);
-  }
-
-  const audioBlob = await res.blob();
-
-  let phonemes = "";
-  const rawPhonemes = res.headers.get("X-Canto-Phonemes");
-  if (rawPhonemes) {
-    try {
-      phonemes = decodeURIComponent(rawPhonemes);
-    } catch {
-      phonemes = rawPhonemes;
-    }
-  }
-
-  const latencyMs = parseInt(res.headers.get("X-Canto-Latency-Ms") || "0", 10);
-  const qualityMode = res.headers.get("X-Canto-Quality-Mode") || "none";
-  const sampleMode = res.headers.get("X-Canto-Sample-Mode") || "fixed";
-
-  return { audioBlob, phonemes, latencyMs, qualityMode, sampleMode };
+export function checkModelUpdate(): Promise<ModelUpdateStatus> {
+  return invoke<ModelUpdateStatus>("check_model_update");
 }
 
-export async function synthesizeWithClone(
-  params: SynthesizeCloneParams,
-  engineUrl = DEFAULT_ENGINE_URL,
-  authToken?: string
-): Promise<SynthesizeResult> {
-  const form = new FormData();
-  form.append("text", params.text);
-  form.append("ref_audio", params.refAudioFile, params.refAudioFile.name);
-  if (params.quality && params.quality !== "none") {
-    form.append("quality", params.quality);
-  }
-  form.append("max_attempts", String(params.max_attempts));
-  form.append("best_of_n", String(params.best_of_n));
-  form.append("asr_backend", params.asr_backend);
-  form.append("sample_mode", params.sample_mode);
+export function applyModelUpdate(): Promise<void> {
+  return invoke<void>("apply_model_update");
+}
 
-  const headers: Record<string, string> = {};
-  if (authToken) {
-    headers["X-Canto-Auth-Token"] = authToken;
-  }
+const SUPPORTED_EXTS = ["wav", "mp3", "m4a", "flac", "ogg", "webm"];
 
-  const res = await fetch(`${engineUrl}/synthesize-clone`, {
-    method: "POST",
-    headers,
-    body: form,
+function extFromName(name: string): string | null {
+  const m = /\.([A-Za-z0-9]+)$/.exec(name);
+  const ext = m ? m[1].toLowerCase() : null;
+  return ext && SUPPORTED_EXTS.includes(ext) ? ext : null;
+}
+
+function extFromMime(mime: string): string | null {
+  const t = mime.toLowerCase();
+  if (t.includes("wav")) return "wav";
+  if (t.includes("mpeg") || t.includes("mp3")) return "mp3";
+  if (t.includes("mp4") || t.includes("m4a") || t.includes("aac")) return "m4a";
+  if (t.includes("flac")) return "flac";
+  if (t.includes("ogg")) return "ogg";
+  if (t.includes("webm")) return "webm";
+  return null;
+}
+
+/** Pick a supported extension for a File/Blob (name first, then mime, default wav). */
+export function refAudioExt(blob: Blob | File): string {
+  const name = "name" in blob ? (blob as File).name : "";
+  return extFromName(name) ?? extFromMime(blob.type) ?? "wav";
+}
+
+/** Store reference audio on the Rust side; returns the absolute path to pass as ref_audio_path. */
+export async function saveReferenceAudio(blob: Blob | File, ext?: string): Promise<string> {
+  const buf = await blob.arrayBuffer();
+  return await invoke<string>("save_reference_audio", new Uint8Array(buf), {
+    headers: { "x-file-ext": ext ?? refAudioExt(blob) },
   });
-
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: `Server error ${res.status}` }));
-    throw new Error(err.detail || `Server returned ${res.status}`);
-  }
-
-  const audioBlob = await res.blob();
-
-  let phonemes = "";
-  const rawPhonemes = res.headers.get("X-Canto-Phonemes");
-  if (rawPhonemes) {
-    try {
-      phonemes = decodeURIComponent(rawPhonemes);
-    } catch {
-      phonemes = rawPhonemes;
-    }
-  }
-
-  const latencyMs = parseInt(res.headers.get("X-Canto-Latency-Ms") || "0", 10);
-  const qualityMode = res.headers.get("X-Canto-Quality-Mode") || "none";
-  const sampleMode = res.headers.get("X-Canto-Sample-Mode") || "fixed";
-
-  return { audioBlob, phonemes, latencyMs, qualityMode, sampleMode };
 }
 
 export async function getHfToken(): Promise<string> {
   try {
-    const { invoke } = await import("@tauri-apps/api/core");
     return await invoke<string>("get_hf_token");
   } catch {
-    // Not running inside Tauri (e.g. web preview) — no token storage available.
     return "";
   }
 }
 
 export async function setHfToken(token: string): Promise<void> {
-  const { invoke } = await import("@tauri-apps/api/core");
   await invoke("set_hf_token", { token });
 }
 
-export async function launchEngineServer(port: number = 8000): Promise<string> {
-  try {
-    const { invoke } = await import("@tauri-apps/api/core");
-    return await invoke<string>("start_python_engine", { port });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes("Tauri invoke not available") || msg.includes("window.__TAURI__")) {
-      throw new Error("網頁預覽環境中無 Tauri IPC 通訊，請於 Terminal 執行: .venv/bin/python3 -m canto_tts.api.app");
-    }
-    throw new Error(msg);
-  }
+export function newRequestId(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `req-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
