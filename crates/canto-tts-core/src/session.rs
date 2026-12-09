@@ -1,11 +1,35 @@
 //! ONNX session management for canto-tts.
 
 use std::path::Path;
+use std::sync::Mutex;
 
 use anyhow::Context;
 use ort::session::{builder::GraphOptimizationLevel, Session};
 
 use crate::manifest::ModelBundle;
+
+/// Threading behaviour of the ONNX Runtime sessions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionOptions {
+    /// Intra-op threads (per session, or the size of the shared pool).
+    pub intra_threads: usize,
+    /// Let intra-op worker threads busy-wait between ops. Faster for back-to-back inference
+    /// but burns CPU while the engine is idle.
+    pub spinning: bool,
+    /// One environment-wide thread pool shared by all sessions instead of one pool per session.
+    pub shared_pool: bool,
+}
+
+impl SessionOptions {
+    /// Legacy behaviour (per-session pools, ORT default spinning); used by the parity tests.
+    pub fn legacy(intra_threads: usize) -> Self {
+        Self {
+            intra_threads,
+            spinning: true,
+            shared_pool: false,
+        }
+    }
+}
 
 pub struct Sessions {
     pub prefill: Session,
@@ -21,23 +45,35 @@ pub struct Sessions {
 
 impl Sessions {
     pub fn load(bundle: &ModelBundle, intra_threads: usize) -> anyhow::Result<Self> {
-        let env = ort::init().build()?;
+        Self::load_with(bundle, &SessionOptions::legacy(intra_threads))
+    }
+
+    pub fn load_with(bundle: &ModelBundle, opts: &SessionOptions) -> anyhow::Result<Self> {
+        let intra = opts.intra_threads.max(1);
+        let env = process_environment(opts)?;
         let tts_dir = bundle.tts_dir();
         let codec_dir = bundle.codec_dir();
-        let intra = intra_threads.max(1);
+        let intra = if opts.shared_pool { 0 } else { intra };
+        let spin = opts.spinning;
 
-        let prefill = make_session(&env, &tts_dir.join(&bundle.tts_meta.files.prefill), intra)
-            .with_context(|| {
-                format!(
-                    "loading prefill session from {}",
-                    bundle.tts_meta.files.prefill
-                )
-            })?;
+        let prefill = make_session(
+            &env,
+            &tts_dir.join(&bundle.tts_meta.files.prefill),
+            intra,
+            spin,
+        )
+        .with_context(|| {
+            format!(
+                "loading prefill session from {}",
+                bundle.tts_meta.files.prefill
+            )
+        })?;
 
         let decode = make_session(
             &env,
             &tts_dir.join(&bundle.tts_meta.files.decode_step),
             intra,
+            spin,
         )
         .with_context(|| {
             format!(
@@ -50,6 +86,7 @@ impl Sessions {
             &env,
             &tts_dir.join(&bundle.tts_meta.files.local_decoder),
             intra,
+            spin,
         )
         .with_context(|| {
             format!(
@@ -60,7 +97,7 @@ impl Sessions {
 
         let local_greedy_frame = match &bundle.tts_meta.files.local_greedy_frame {
             Some(name) if !name.is_empty() => Some(
-                make_session(&env, &tts_dir.join(name), intra)
+                make_session(&env, &tts_dir.join(name), intra, spin)
                     .with_context(|| format!("loading local_greedy_frame session from {}", name))?,
             ),
             _ => None,
@@ -68,7 +105,7 @@ impl Sessions {
 
         let local_fixed_sampled_frame = match &bundle.tts_meta.files.local_fixed_sampled_frame {
             Some(name) if !name.is_empty() => Some(
-                make_session(&env, &tts_dir.join(name), intra).with_context(|| {
+                make_session(&env, &tts_dir.join(name), intra, spin).with_context(|| {
                     format!("loading local_fixed_sampled_frame session from {}", name)
                 })?,
             ),
@@ -77,7 +114,7 @@ impl Sessions {
 
         let local_cached_step = match &bundle.tts_meta.files.local_cached_step {
             Some(name) if !name.is_empty() => Some(
-                make_session(&env, &tts_dir.join(name), intra)
+                make_session(&env, &tts_dir.join(name), intra, spin)
                     .with_context(|| format!("loading local_cached_step session from {}", name))?,
             ),
             _ => None,
@@ -87,6 +124,7 @@ impl Sessions {
             &env,
             &codec_dir.join(&bundle.codec_meta.files.encode),
             intra,
+            spin,
         )
         .with_context(|| {
             format!(
@@ -99,6 +137,7 @@ impl Sessions {
             &env,
             &codec_dir.join(&bundle.codec_meta.files.decode_full),
             intra,
+            spin,
         )
         .with_context(|| {
             format!(
@@ -111,6 +150,7 @@ impl Sessions {
             &env,
             &codec_dir.join(&bundle.codec_meta.files.decode_step),
             intra,
+            spin,
         )
         .with_context(|| {
             format!(
@@ -156,18 +196,55 @@ impl Sessions {
     }
 }
 
+/// ONNX Runtime allows exactly one environment per process, for the whole process lifetime
+/// (even after every session is dropped), so it is created once and shared by every load.
+/// It is always built with a global thread pool configured from the *first* load's
+/// `intra_threads` / `spinning`; a later load with `shared_pool` uses that pool as is, while
+/// `shared_pool: false` loads give each session its own independent pool.
+fn process_environment(opts: &SessionOptions) -> anyhow::Result<ort::environment::Environment> {
+    static ENV: Mutex<Option<ort::environment::Environment>> = Mutex::new(None);
+    let mut guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(env) = guard.as_ref() {
+        return Ok(env.clone());
+    }
+    let pool = ort::environment::GlobalThreadPoolOptions::default()
+        .with_intra_threads(opts.intra_threads.max(1))
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .with_inter_threads(1)
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .with_spin_control(opts.spinning)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let env = ort::init().with_global_thread_pool(pool).build()?;
+    *guard = Some(env.clone());
+    Ok(env)
+}
+
+/// `intra_threads == 0` means "use the environment's shared pool" (no per-session threads set).
 fn make_session(
     env: &ort::environment::Environment,
     path: &Path,
     intra_threads: usize,
+    spinning: bool,
 ) -> anyhow::Result<Session> {
-    Session::builder(env)?
+    let mut b = Session::builder(env)?
         .with_optimization_level(GraphOptimizationLevel::All)
-        .map_err(|e| anyhow::anyhow!("{e}"))?
-        .with_intra_threads(intra_threads.max(1))
-        .map_err(|e| anyhow::anyhow!("{e}"))?
-        .with_inter_threads(1)
-        .map_err(|e| anyhow::anyhow!("{e}"))?
-        .commit_from_file(path)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    if intra_threads > 0 {
+        b = b
+            .with_independent_thread_pool()
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .with_intra_threads(intra_threads)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .with_inter_threads(1)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        if !spinning {
+            b = b
+                .with_intra_op_spinning(false)
+                .map_err(|e| anyhow::anyhow!("{e}"))?
+                .with_inter_op_spinning(false)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+        }
+    }
+    b.commit_from_file(path)
         .map_err(|e| anyhow::anyhow!(e.to_string()))
 }

@@ -8,6 +8,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
+use std::ops::ControlFlow;
 
 use anyhow::{anyhow, bail, Context, Result};
 use ndarray::{arr1, Array2, Array3, ArrayD, IxDyn};
@@ -85,7 +86,9 @@ impl GenerationParams {
 }
 
 /// Per-frame progress callback: `(frame_index, frame_tokens)`.
-pub type FrameCallback<'a> = &'a mut dyn FnMut(usize, &[i32]);
+/// Returning `ControlFlow::Break(())` stops generation; the frames produced so far are
+/// returned and the caller decides what to do with them (the engine reports cancellation).
+pub type FrameCallback<'a> = &'a mut dyn FnMut(usize, &[i32]) -> ControlFlow<()>;
 
 /// Debug probe over the host-side scores: `(frame_index, channel, raw_scores)`.
 /// `channel` is `None` for the assistant/end text decision, otherwise the audio channel.
@@ -328,7 +331,7 @@ pub fn generate_frames_probed(
             }
         } else {
             // local_decoder fallback
-            let (text_logits, _) =
+            let (text_logits, _, _) =
                 local_decoder_step(&mut sessions.local_decoder, bundle, &global_hidden, 0, &[])?;
             let text_scores = [
                 text_logits[slot as usize],
@@ -342,14 +345,13 @@ pub fn generate_frames_probed(
                 break;
             }
             for channel in 0..n_vq {
-                let (_, audio_logits) = local_decoder_step(
+                let (_, audio_logits, per_channel) = local_decoder_step(
                     &mut sessions.local_decoder,
                     bundle,
                     &global_hidden,
                     text_token,
                     &frame,
                 )?;
-                let per_channel = audio_logits.len() / n_vq;
                 let start = channel * per_channel;
                 let token = sample_audio(
                     &audio_logits[start..start + per_channel],
@@ -398,7 +400,9 @@ pub fn generate_frames_probed(
         }
         drop(outs);
         if let Some(cb) = on_frame.as_mut() {
-            cb(step, &frame);
+            if cb(step, &frame).is_break() {
+                break;
+            }
         }
     }
     Ok(frames)
@@ -583,7 +587,7 @@ fn local_decoder_step(
     global_hidden: &ArrayD<f32>,
     text_token: i32,
     frame_prefix: &[i32],
-) -> Result<(Vec<f32>, Vec<f32>)> {
+) -> Result<(Vec<f32>, Vec<f32>, usize)> {
     let n_vq = bundle.manifest.tts_config.n_vq;
     let mut prefix =
         Array2::<i32>::from_elem((1, n_vq - 1), bundle.manifest.tts_config.audio_pad_token_id);
@@ -610,10 +614,9 @@ fn local_decoder_step(
         .iter()
         .copied()
         .collect();
-    let audio: Vec<f32> = outs["audio_logits"]
-        .try_extract_array::<f32>()?
-        .iter()
-        .copied()
-        .collect();
-    Ok((text, audio))
+    let audio_arr = outs["audio_logits"].try_extract_array::<f32>()?;
+    // Like Python slice_audio_channel_logits: the per-channel width is the last dim.
+    let per_channel = audio_arr.shape().last().copied().unwrap_or(0);
+    let audio: Vec<f32> = audio_arr.iter().copied().collect();
+    Ok((text, audio, per_channel))
 }

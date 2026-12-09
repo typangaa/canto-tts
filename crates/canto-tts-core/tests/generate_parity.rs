@@ -39,8 +39,11 @@ fn generate_matches_python() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(1);
     let gen_dir = PathBuf::from(ref_dir).join("gen");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&gen_dir)
-        .unwrap()
+    let Ok(read_dir) = std::fs::read_dir(&gen_dir) else {
+        eprintln!("SKIP generate_parity: {} missing", gen_dir.display());
+        return;
+    };
+    let mut files: Vec<PathBuf> = read_dir
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().map(|e| e == "json").unwrap_or(false))
         .collect();

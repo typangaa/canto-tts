@@ -70,10 +70,68 @@ impl DurationSelector {
         self.min_ratio <= ratio && ratio <= self.max_ratio
     }
 
+    /// Record a failed (empty) draw: infinite score, never better than anything seen.
+    pub fn push_failed(&mut self) {
+        self.seen += 1;
+    }
+
     /// Index (in draw order) of the draw to keep.
     pub fn best_index(&self) -> Option<usize> {
         self.best.map(|(i, _)| i)
     }
+}
+
+/// Result of [`run_duration_filter`].
+#[derive(Debug, Clone)]
+pub struct Selection<T> {
+    /// The kept draw's value.
+    pub best: T,
+    /// Index (in draw order) of the kept draw.
+    pub best_index: usize,
+    /// Duration (seconds) of every draw taken; 0.0 for an empty draw.
+    pub durations: Vec<f64>,
+}
+
+/// Run the duration-filter loop of `quality.duration_filter_synthesize`.
+///
+/// `draw(i)` produces draw `i` as `Some((duration_s, value))`, or `None` when the draw
+/// came out empty (0 frames) - that counts as a failed draw (infinite score) rather than an
+/// error. With `early_stop` the loop ends at the first draw inside the acceptance window.
+/// Ties keep the earliest draw. Returns `Ok(None)` only when every draw was empty.
+pub fn run_duration_filter<T, E>(
+    expected: f64,
+    attempts: usize,
+    early_stop: bool,
+    mut draw: impl FnMut(usize) -> Result<Option<(f64, T)>, E>,
+) -> Result<Option<Selection<T>>, E> {
+    let mut selector = DurationSelector::new(expected, DEFAULT_MIN_RATIO, DEFAULT_MAX_RATIO);
+    let mut durations = Vec::new();
+    let mut best: Option<(usize, T)> = None;
+    for i in 0..attempts.max(1) {
+        let in_window = match draw(i)? {
+            Some((duration, value)) => {
+                durations.push(duration);
+                let in_window = selector.push(duration);
+                if selector.best_index() == Some(i) {
+                    best = Some((i, value));
+                }
+                in_window
+            }
+            None => {
+                durations.push(0.0);
+                selector.push_failed();
+                false
+            }
+        };
+        if early_stop && in_window {
+            break;
+        }
+    }
+    Ok(best.map(|(best_index, best)| Selection {
+        best,
+        best_index,
+        durations,
+    }))
 }
 
 #[cfg(test)]
@@ -98,5 +156,44 @@ mod tests {
         assert_eq!(s.best_index(), Some(1)); // |ln 7.5| > |ln 0.25|
         assert!(s.push(5.0)); // ratio 1.25, in window
         assert_eq!(s.best_index(), Some(2));
+    }
+
+    #[test]
+    fn empty_draw_counts_as_failed_not_error() {
+        let durs = [None, Some(30.0), Some(4.0)];
+        let sel = run_duration_filter::<f64, ()>(4.0, 3, true, |i| Ok(durs[i].map(|d| (d, d))))
+            .unwrap()
+            .unwrap();
+        assert_eq!(sel.best_index, 2);
+        assert_eq!(sel.durations, vec![0.0, 30.0, 4.0]);
+    }
+
+    #[test]
+    fn all_empty_is_none_and_early_stop_and_ties() {
+        let r = run_duration_filter::<f64, ()>(4.0, 3, true, |_| Ok(None)).unwrap();
+        assert!(r.is_none());
+        // early stop: the first in-window draw ends the loop
+        let mut calls = 0;
+        let sel = run_duration_filter::<(), ()>(4.0, 5, true, |_| {
+            calls += 1;
+            Ok(Some((4.0, ())))
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!((calls, sel.best_index), (1, 0));
+        // no early stop, equal scores keep the earliest
+        let sel = run_duration_filter::<(), ()>(4.0, 3, false, |_| Ok(Some((30.0, ()))))
+            .unwrap()
+            .unwrap();
+        assert_eq!((sel.best_index, sel.durations.len()), (0, 3));
+        // errors propagate immediately
+        let r = run_duration_filter::<(), &str>(4.0, 3, true, |i| {
+            if i == 1 {
+                Err("x")
+            } else {
+                Ok(Some((30.0, ())))
+            }
+        });
+        assert_eq!(r.unwrap_err(), "x");
     }
 }

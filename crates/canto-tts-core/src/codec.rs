@@ -71,13 +71,24 @@ pub fn encode_reference_audio(
     bundle: &ModelBundle,
     path: &Path,
 ) -> Result<Vec<Vec<i32>>> {
+    let (chans, sr) = read_wav(path)?;
+    encode_reference_samples(sessions, bundle, chans, sr)
+}
+
+/// Encode already-decoded reference audio (channel-major f32 at `sr` Hz) to prompt codes.
+/// Same pipeline as [`encode_reference_audio`] after the WAV read: 30 s cap, resample, fold.
+pub fn encode_reference_samples(
+    sessions: &mut Sessions,
+    bundle: &ModelBundle,
+    mut chans: Vec<Vec<f32>>,
+    sr: u32,
+) -> Result<Vec<Vec<i32>>> {
     let cfg = &bundle.codec_meta.codec_config;
     let (target_sr, target_ch, num_q) = (
         cfg.sample_rate,
         cfg.channels as usize,
         cfg.num_quantizers as usize,
     );
-    let (mut chans, sr) = read_wav(path)?;
     if sr == 0 {
         bail!("Invalid reference audio sample rate: {sr}");
     }
@@ -114,11 +125,11 @@ pub fn encode_reference_audio(
         .ok_or_else(|| anyhow!("codec_encode returned no audio_code_lengths"))?;
     if code_len <= 0 {
         let min_seconds = cfg.downsample_rate as f64 / target_sr as f64;
-        bail!(
-            "Reference audio is too short to encode ({:.3}s); need at least {:.2}s. Use a 3-15s clip for usable voice cloning.",
-            n as f64 / target_sr as f64,
-            min_seconds
-        );
+        return Err(crate::error::ReferenceTooShort {
+            secs: n as f64 / target_sr as f64,
+            min_secs: min_seconds,
+        }
+        .into());
     }
     let codes = outs["audio_codes"].try_extract_array::<i32>()?;
     Ok((0..code_len as usize)
