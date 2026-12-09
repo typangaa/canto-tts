@@ -8,11 +8,10 @@ import { StudioTab } from "./components/StudioTab";
 import { BatchTab } from "./components/BatchTab";
 import { SettingsTab } from "./components/SettingsTab";
 import { useEngine } from "./hooks/useEngine";
-import { DEFAULT_ENGINE_URL, checkModelVersion } from "./api";
+import { checkModelUpdate, applyModelUpdate, cmdErrorMessage } from "./api";
 import type { Update } from "@tauri-apps/plugin-updater";
 import "./App.css";
 
-const STORAGE_KEY_ENGINE_URL = "canto_tts_engine_url";
 const STORAGE_KEY_ACTIVE_TAB = "canto_tts_active_tab";
 
 export function App() {
@@ -23,42 +22,51 @@ export function App() {
     }
     return "studio";
   });
-  const [engineUrl, setEngineUrlState] = useState<string>(() => {
-    return localStorage.getItem(STORAGE_KEY_ENGINE_URL) || DEFAULT_ENGINE_URL;
-  });
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY_ACTIVE_TAB, activeTab);
   }, [activeTab]);
 
-  const { state: engineState, health, isRetrying, retry: checkEngineHealth } = useEngine(engineUrl);
+  const { status, download, retry, startError } = useEngine();
+  const engineReady = status?.phase === "ready";
 
-  const setEngineUrl = (newUrl: string) => {
-    setEngineUrlState(newUrl);
-    localStorage.setItem(STORAGE_KEY_ENGINE_URL, newUrl);
-  };
-
-  // Lightweight (metadata-only, no download) check once per connect for a newer model-weight
-  // revision on HuggingFace Hub — the actual delta-download happens automatically next time the
-  // sidecar starts, this is purely an informational heads-up.
+  // Lightweight (metadata-only, no download) check once when the engine becomes ready for a
+  // newer model-weight revision on HuggingFace Hub — applying it downloads the delta and swaps
+  // the loaded model; this is purely an informational heads-up.
   const [modelUpdateAvailable, setModelUpdateAvailable] = useState(false);
+  const [isApplyingModel, setIsApplyingModel] = useState(false);
+  const [modelUpdateError, setModelUpdateError] = useState<string | null>(null);
   useEffect(() => {
-    if (engineState !== "connected") return;
+    if (!engineReady) return;
     let cancelled = false;
-    checkModelVersion(engineUrl)
-      .then((status) => {
-        if (!cancelled && status.update_available) setModelUpdateAvailable(true);
+    checkModelUpdate()
+      .then((result) => {
+        if (!cancelled && result.update_available) setModelUpdateAvailable(true);
       })
       .catch(() => {
-        // Best-effort only — offline or engine doesn't support this endpoint yet.
+        // Best-effort only — offline or the Hub metadata fetch failed.
       });
     return () => {
       cancelled = true;
     };
-  }, [engineState, engineUrl]);
+  }, [engineReady]);
+
+  const handleApplyModelUpdate = async () => {
+    setIsApplyingModel(true);
+    setModelUpdateError(null);
+    try {
+      await applyModelUpdate();
+      // Success: engine-status events drive the EngineBanner while downloading/loading.
+      setModelUpdateAvailable(false);
+      setIsApplyingModel(false);
+    } catch (err: unknown) {
+      setIsApplyingModel(false);
+      setModelUpdateError(cmdErrorMessage(err));
+    }
+  };
 
   // App-binary self-update check (tauri-plugin-updater) — runs once on mount, independent of
-  // the engine/model checks above. Best-effort: silently no-ops in web preview or if offline.
+  // the engine/model checks above. Best-effort: silently no-ops if offline.
   const appUpdateRef = useRef<Update | null>(null);
   const [appUpdateInfo, setAppUpdateInfo] = useState<{ version: string } | null>(null);
   const [isInstallingUpdate, setIsInstallingUpdate] = useState(false);
@@ -74,7 +82,7 @@ export function App() {
           setAppUpdateInfo({ version: update.version });
         }
       } catch {
-        // Not running inside Tauri, or the check itself failed — silently ignore.
+        // The updater is unavailable or the check itself failed — silently ignore.
       }
     })();
   }, []);
@@ -96,12 +104,7 @@ export function App() {
   return (
     <div className="app-container">
       {/* Chrome Header */}
-      <Header
-        activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        engineState={engineState}
-        health={health}
-      />
+      <Header activeTab={activeTab} setActiveTab={setActiveTab} status={status} />
 
       {/* App Body View Routing */}
       <main className="app-body">
@@ -178,39 +181,50 @@ export function App() {
           >
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <Sparkles size={16} />
-              <span>偵測到新版本語音模型權重 — 下次啟動 Engine 時會自動下載更新（只下載有變動嘅檔案）。</span>
+              <span>
+                偵測到新版本語音模型權重
+                {modelUpdateError && <> — 更新失敗：{modelUpdateError}</>}
+              </span>
             </div>
-            <button
-              onClick={() => setModelUpdateAvailable(false)}
-              style={{ background: "none", border: "none", color: "inherit", cursor: "pointer", padding: 2 }}
-              title="關閉訊息"
-            >
-              <X size={14} />
-            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <button
+                onClick={handleApplyModelUpdate}
+                disabled={isApplyingModel}
+                style={{
+                  background: "linear-gradient(135deg, #4facfe, #00f2fe)",
+                  color: "#0f172a",
+                  border: "none",
+                  borderRadius: 6,
+                  padding: "6px 12px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                }}
+              >
+                {isApplyingModel ? <RefreshCw size={14} className="spin-icon" /> : <DownloadCloud size={14} />}
+                {isApplyingModel ? "更新中..." : "立即更新"}
+              </button>
+              <button
+                onClick={() => setModelUpdateAvailable(false)}
+                style={{ background: "none", border: "none", color: "inherit", cursor: "pointer", padding: 2 }}
+                title="關閉訊息"
+              >
+                <X size={14} />
+              </button>
+            </div>
           </div>
         )}
 
         {/* Inline Engine Notice Banner */}
-        <EngineBanner
-          engineState={engineState}
-          engineUrl={engineUrl}
-          onRetry={checkEngineHealth}
-          isRetrying={isRetrying}
-        />
+        <EngineBanner status={status} download={download} startError={startError} onRetry={retry} />
 
-        {activeTab === "studio" && <StudioTab engineUrl={engineUrl} />}
+        {activeTab === "studio" && <StudioTab engineReady={engineReady} />}
 
-        {activeTab === "batch" && <BatchTab engineUrl={engineUrl} />}
+        {activeTab === "batch" && <BatchTab engineReady={engineReady} />}
 
-        {activeTab === "settings" && (
-          <SettingsTab
-            engineUrl={engineUrl}
-            setEngineUrl={setEngineUrl}
-            engineState={engineState}
-            health={health}
-            onCheckHealth={checkEngineHealth}
-          />
-        )}
+        {activeTab === "settings" && <SettingsTab status={status} />}
       </main>
     </div>
   );

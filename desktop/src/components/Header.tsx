@@ -2,23 +2,29 @@
 
 import React from "react";
 import { Volume2, Sparkles, Layers, Settings, Cpu } from "lucide-react";
-import type { EngineState } from "../hooks/useEngine";
-import type { HealthStatus } from "../api";
+import type { EngineStatus } from "../api";
 
 interface HeaderProps {
   activeTab: "studio" | "batch" | "settings";
   setActiveTab: (tab: "studio" | "batch" | "settings") => void;
-  engineState: EngineState;
-  health: HealthStatus | null;
+  status: EngineStatus | null;
 }
 
-export const Header: React.FC<HeaderProps> = ({
-  activeTab,
-  setActiveTab,
-  engineState,
-  health,
-}) => {
-  const modelLoaded = health?.model_loaded !== false;
+export const Header: React.FC<HeaderProps> = ({ activeTab, setActiveTab, status }) => {
+  // Status dot: green only when the engine is fully ready; yellow while starting/downloading;
+  // red on error.
+  let dotClass: string;
+  let dotTitle: string;
+  if (status?.phase === "ready") {
+    dotClass = "green";
+    dotTitle = "引擎運作正常";
+  } else if (status?.phase === "error") {
+    dotClass = "red";
+    dotTitle = status.message ?? "引擎啟動失敗";
+  } else {
+    dotClass = "yellow";
+    dotTitle = status?.message ?? "啟動中 / 下載模型中...";
+  }
 
   return (
     <header className="app-header">
@@ -28,7 +34,7 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
         <div>
           <h1 className="brand-title">CantoTTS 廣東話語音合成</h1>
-          <span className="brand-badge">Desktop App (CPU ONNX)</span>
+          <span className="brand-badge">Desktop App (Native ONNX)</span>
         </div>
       </div>
 
@@ -55,16 +61,8 @@ export const Header: React.FC<HeaderProps> = ({
 
       <div className="status-badge">
         <Cpu size={14} className="icon-cpu" />
-        <span className="cpu-label">CPU ONNX Engine</span>
-        {engineState === "connecting" ? (
-          <span className="status-dot yellow" title="連線中 / 啟動中..." />
-        ) : engineState === "connected" && modelLoaded ? (
-          <span className="status-dot green" title="引擎運作正常 (ONNX 已載入)" />
-        ) : engineState === "connected" && !modelLoaded ? (
-          <span className="status-dot yellow" title="引擎連線成功，等待下載模型權重" />
-        ) : (
-          <span className="status-dot red" title="無法連線至本地引擎" />
-        )}
+        <span className="cpu-label">ONNX Engine</span>
+        <span className={`status-dot ${dotClass}`} title={dotTitle} />
       </div>
     </header>
   );
