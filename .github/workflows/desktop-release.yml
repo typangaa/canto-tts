@@ -3,8 +3,13 @@ name: CantoTTS Desktop Cross-Platform Build & Release
 on:
   push:
     tags:
-      - 'v*'
+      - 'desktop-v*'
   workflow_dispatch:
+    inputs:
+      release:
+        description: 'Create/update the draft GitHub release (false = build + upload artifacts only)'
+        type: boolean
+        default: false
 
 jobs:
   build-tauri:
@@ -22,6 +27,8 @@ jobs:
             args: ''
 
     runs-on: ${{ matrix.platform }}
+    env:
+      DO_RELEASE: ${{ github.event_name == 'push' || inputs.release }}
 
     steps:
       - name: Checkout repository
@@ -59,7 +66,8 @@ jobs:
           cd desktop
           npm ci
 
-      - name: Build Tauri Desktop Package
+      - name: Build Tauri Desktop Package (Release)
+        if: env.DO_RELEASE == 'true'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -67,10 +75,34 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: './desktop'
-          tagName: v__VERSION__
+          tagName: desktop-v__VERSION__
           releaseName: 'CantoTTS Desktop v__VERSION__'
-          releaseBody: 'CantoTTS Cantonese Text-to-Speech Desktop Application (native Rust ONNX engine)'
+          releaseBody: |
+            CantoTTS Cantonese text-to-speech desktop app (native Rust ONNX engine, no Python).
+
+            First launch downloads the model (~730 MB) from Hugging Face.
+
+            macOS build is unsigned: if macOS says the app is damaged, run `xattr -cr /Applications/CantoTTS.app`.
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
           args: ${{ matrix.args }}
+
+      - name: Build Tauri Desktop Package (Artifacts Only)
+        if: env.DO_RELEASE != 'true'
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: './desktop'
+          args: ${{ matrix.args }}
+
+      - name: Upload build artifacts
+        if: env.DO_RELEASE != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}
+          if-no-files-found: error
+          path: desktop/src-tauri/target/**/release/bundle/**
