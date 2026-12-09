@@ -16,4 +16,4 @@ serde = { version = "1", features = ["derive"] }
 regex = "1"
 canto-hk-g2p = { git = "https://github.com/typangaa/canto-hk-g2p", branch = "feat/optional-pyo3", default-features = false }
 hound = "3.5.1"
-clap = { version = "4.6.10", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }

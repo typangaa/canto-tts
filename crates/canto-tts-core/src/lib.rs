@@ -2,9 +2,11 @@
 
 pub mod audio;
 pub mod codec;
+pub mod engine;
 pub mod frontend;
 pub mod generate;
 pub mod manifest;
+pub mod quality;
 pub mod rng;
 pub mod sampling;
 pub mod session;

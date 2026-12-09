@@ -111,7 +111,7 @@ impl Normalizer {
             bail!("charsmap too short");
         }
         let n = u32::from_le_bytes([blob[0], blob[1], blob[2], blob[3]]) as usize;
-        if 4 + n > blob.len() || n % 4 != 0 {
+        if 4 + n > blob.len() || !n.is_multiple_of(4) {
             bail!("corrupt charsmap");
         }
         let trie = blob[4..4 + n]

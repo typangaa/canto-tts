@@ -112,7 +112,7 @@ const SENTENCE_END: &[char] = &['。', '！', '？', '.', '!', '?', '；', ';'];
 
 /// Normalize whitespace and ensure the text ends with a sentence terminator.
 pub fn safe_prepare_text(text: &str) -> Result<String> {
-    let mut t = text.trim().replace('\n', " ").replace('\r', " ");
+    let mut t = text.trim().replace(['\n', '\r'], " ");
     while t.contains("  ") {
         t = t.replace("  ", " ");
     }
@@ -215,6 +215,10 @@ impl Frontend {
             .map_err(|e| anyhow!(e.to_string()))?;
         let encoder = PhonemeEncoder::load(model_dir)?;
         Ok(Self { g2p, encoder })
+    }
+
+    pub fn encoder(&self) -> &PhonemeEncoder {
+        &self.encoder
     }
 
     /// Convert text to whitespace-separated Jyutping.

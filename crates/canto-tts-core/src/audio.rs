@@ -166,7 +166,7 @@ pub fn resample_poly(x: &[f32], up: usize, down: usize) -> Vec<f32> {
     }
     let n_in = x.len();
     let n_out_full = n_in * up;
-    let n_out = n_out_full / down + usize::from(n_out_full % down != 0);
+    let n_out = n_out_full / down + usize::from(!n_out_full.is_multiple_of(down));
     let mut out = Vec::with_capacity(n_out);
     for k in 0..n_out {
         // y_full[m] = sum_j x[j] * h[m - j*up]; output k = y_full[k*down + half_len].
