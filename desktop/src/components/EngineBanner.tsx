@@ -73,7 +73,7 @@ export const EngineBanner: React.FC<EngineBannerProps> = ({ status, download, st
   // Error: message + retry; hint about the HF token for auth/rate-limit failures.
   if (status?.phase === "error") {
     const message = status.message ?? startError ?? "未知錯誤";
-    const needsTokenHint = /401|429|rate/i.test(message);
+    const needsTokenHint = /401|403|429|rate|token/i.test(message);
     return (
       <div className="engine-banner disconnected">
         <div className="banner-content">
@@ -85,7 +85,7 @@ export const EngineBanner: React.FC<EngineBannerProps> = ({ status, download, st
                 <>
                   <br />
                   <small style={{ opacity: 0.85, fontSize: "0.8rem" }}>
-                    💡 請喺「引擎設定」分頁設定 HuggingFace Access Token 再重試。
+                    💡 請喺「引擎設定」分頁設定（或檢查／清除無效嘅）HuggingFace Access Token 再重試。
                   </small>
                 </>
               )}

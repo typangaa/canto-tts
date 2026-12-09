@@ -454,6 +454,7 @@ pub async fn apply_update(app: AppHandle) -> Result<(), CmdError> {
         ));
     }
     let _reset_guard = StartingResetGuard(&state.starting);
+    let prev_status = lock(&state.status).clone();
 
     let app_bg = app.clone();
     let res = tauri::async_runtime::spawn_blocking(
@@ -495,8 +496,8 @@ pub async fn apply_update(app: AppHandle) -> Result<(), CmdError> {
 
     match res {
         Ok(Ok((tts, sha, snap_dir, cache_dir))) => {
+            let write_res = model::write_current_revision(&cache_dir, &sha);
             *lock(&state.engine) = Some(Arc::new(tts));
-            model::write_current_revision(&cache_dir, &sha)?;
             let model_dir_str = snap_dir.to_string_lossy().to_string();
             set_status(&app, &state, |st| {
                 st.phase = Phase::Ready;
@@ -504,13 +505,19 @@ pub async fn apply_update(app: AppHandle) -> Result<(), CmdError> {
                 st.model_revision = Some(sha);
                 st.model_dir = Some(model_dir_str);
             });
-            Ok(())
+            // The new engine is live either way; surface a revision-write
+            // failure to the caller without leaving the status at Loading.
+            write_res.map_err(CmdError::from)
         }
         Ok(Err(err)) => {
-            set_status(&app, &state, |st| {
-                st.phase = Phase::Error;
-                st.message = Some(err.to_string());
-            });
+            if lock(&state.engine).is_some() {
+                restore_ready(&app, &state, &prev_status);
+            } else {
+                set_status(&app, &state, |st| {
+                    st.phase = Phase::Error;
+                    st.message = Some(err.to_string());
+                });
+            }
             Err(err)
         }
         Err(join_err) => {
@@ -518,13 +525,41 @@ pub async fn apply_update(app: AppHandle) -> Result<(), CmdError> {
                 ErrorCode::Internal,
                 format!("model update task failed: {join_err}"),
             );
-            set_status(&app, &state, |st| {
-                st.phase = Phase::Error;
-                st.message = Some(err.message.clone());
-            });
+            if lock(&state.engine).is_some() {
+                restore_ready(&app, &state, &prev_status);
+            } else {
+                set_status(&app, &state, |st| {
+                    st.phase = Phase::Error;
+                    st.message = Some(err.message.clone());
+                });
+            }
             Err(err)
         }
     }
+}
+
+/// After a failed update the previous engine is still loaded: report it as Ready.
+fn restore_ready(app: &AppHandle, state: &AppEngine, prev: &EngineStatus) {
+    set_status(app, state, |st| {
+        st.phase = Phase::Ready;
+        st.message = None;
+        st.model_revision = prev.model_revision.clone();
+        st.model_dir = prev.model_dir.clone();
+    });
+}
+
+/// Time-derived seed that fits in a JS-safe integer, so the seed reported to
+/// the UI is exactly the one the engine used.
+fn random_js_seed() -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    // splitmix64 finalizer to spread the low-entropy clock bits
+    let mut z = nanos.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (z ^ (z >> 31)) & JS_SAFE_SEED_MASK
 }
 
 /// Validates and converts [`SynthArgs`] into a core [`SynthRequest`].
@@ -561,7 +596,7 @@ pub fn build_request(args: &SynthArgs, voice: Voice) -> Result<SynthRequest, Cmd
         text: args.text.clone(),
         voice,
         params,
-        seed: args.seed,
+        seed: Some(args.seed.map(|s| s & JS_SAFE_SEED_MASK).unwrap_or_else(random_js_seed)),
         quality,
         chunking: Chunking::default(),
     })

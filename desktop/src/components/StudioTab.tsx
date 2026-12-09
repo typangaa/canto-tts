@@ -256,11 +256,13 @@ export const StudioTab: React.FC<StudioTabProps> = ({ engineReady }) => {
   }, []);
 
   const isSynthesizingRef = useRef(false);
+  const userCancelledRef = useRef(false);
 
   // Synthesize Handler
   const handleSynthesize = useCallback(async () => {
-    if (!inputText.trim() || isSynthesizingRef.current) return;
+    if (!engineReady || !inputText.trim() || isSynthesizingRef.current) return;
     isSynthesizingRef.current = true;
+    userCancelledRef.current = false;
     setIsSynthesizing(true);
     setErrorMessage(null);
 
@@ -270,6 +272,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({ engineReady }) => {
 
     try {
       const refPath = refAudioFile ? await saveReferenceAudio(refAudioFile) : null;
+      if (userCancelledRef.current) return;
       const result = await synthesize({
         request_id: requestId,
         text: inputText.trim(),
@@ -280,6 +283,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({ engineReady }) => {
         ref_audio_path: refPath,
       });
 
+      if (userCancelledRef.current) return;
       // Clean up previous blob URL to prevent browser memory leaks
       if (prevAudioUrlRef.current) {
         URL.revokeObjectURL(prevAudioUrlRef.current);
@@ -305,7 +309,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({ engineReady }) => {
       isSynthesizingRef.current = false;
       setIsSynthesizing(false);
     }
-  }, [inputText, refAudioFile, qualityMode, maxAttempts, sampleMode]);
+  }, [engineReady, inputText, refAudioFile, qualityMode, maxAttempts, sampleMode]);
 
   // Keyboard shortcut Ctrl+Enter or Cmd+Enter to synthesize
   useEffect(() => {
@@ -561,7 +565,7 @@ export const StudioTab: React.FC<StudioTabProps> = ({ engineReady }) => {
                 min={1}
                 max={8}
                 value={maxAttempts}
-                onChange={(e) => setMaxAttempts(Number(e.target.value))}
+                onChange={(e) => setMaxAttempts(Math.min(8, Math.max(1, Math.round(Number(e.target.value)) || 1)))}
                 className="number-input"
               />
             </div>
@@ -592,7 +596,10 @@ export const StudioTab: React.FC<StudioTabProps> = ({ engineReady }) => {
           {isSynthesizing && (
             <button
               className="sample-btn danger-btn"
-              onClick={() => cancelSynthesis(currentRequestIdRef.current ?? undefined)}
+              onClick={() => {
+                userCancelledRef.current = true;
+                cancelSynthesis(currentRequestIdRef.current ?? undefined);
+              }}
             >
               <X size={14} /> 取消
             </button>

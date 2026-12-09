@@ -215,6 +215,7 @@ export const BatchTab: React.FC<BatchTabProps> = ({ engineReady }) => {
   const [maxAttempts, setMaxAttempts] = useState<number>(() => getInitialBatchConfig().maxAttempts);
   const [sampleMode, setSampleMode] = useState<SampleMode>(() => getInitialBatchConfig().sampleMode);
   const [isQualityCollapsed, setIsQualityCollapsed] = useState<boolean>(true);
+  const [cancelling, setCancelling] = useState<boolean>(false);
   const [chunkProgress, setChunkProgress] = useState<{ chunk: number; n_chunks: number } | null>(null);
 
   // Sync batch configuration updates to localStorage
@@ -240,9 +241,14 @@ export const BatchTab: React.FC<BatchTabProps> = ({ engineReady }) => {
   const objectUrlsRef = useRef<Set<string>>(new Set());
   const currentRequestIdRef = useRef<string | null>(null);
 
-  // Clean up blob URLs on unmount
+  // Clean up blob URLs on unmount; stop any running batch (the backend
+  // accepts one synthesis at a time, so an orphaned loop would block Studio).
   useEffect(() => {
     return () => {
+      cancelRef.current = true;
+      if (currentRequestIdRef.current) {
+        cancelSynthesis(currentRequestIdRef.current).catch(() => {});
+      }
       objectUrlsRef.current.forEach((url) => {
         URL.revokeObjectURL(url);
       });
@@ -253,14 +259,17 @@ export const BatchTab: React.FC<BatchTabProps> = ({ engineReady }) => {
   // Listen for synthesis progress events
   useEffect(() => {
     let unlisten: (() => void) | undefined;
+    let cancelled = false;
     onSynthProgress((p) => {
       if (currentRequestIdRef.current === p.request_id) {
         setChunkProgress({ chunk: p.chunk, n_chunks: p.n_chunks });
       }
     }).then((fn) => {
-      unlisten = fn;
+      if (cancelled) fn();
+      else unlisten = fn;
     });
     return () => {
+      cancelled = true;
       if (unlisten) unlisten();
     };
   }, []);
@@ -379,6 +388,7 @@ export const BatchTab: React.FC<BatchTabProps> = ({ engineReady }) => {
 
     const completedBlobs: Blob[] = [];
 
+    try {
     for (let i = 0; i < items.length; i++) {
       if (cancelRef.current) break;
 
@@ -413,8 +423,12 @@ export const BatchTab: React.FC<BatchTabProps> = ({ engineReady }) => {
         // Concatenation error handled silently
       }
     }
-
-    setIsProcessing(false);
+    } finally {
+      // isProcessing stays true until the loop has really exited, so a
+      // restart can never overlap a still-running cancelled loop.
+      setIsProcessing(false);
+      setCancelling(false);
+    }
   };
 
   // Cancel Batch Processing
@@ -423,7 +437,7 @@ export const BatchTab: React.FC<BatchTabProps> = ({ engineReady }) => {
     if (currentRequestIdRef.current) {
       cancelSynthesis(currentRequestIdRef.current).catch(() => {});
     }
-    setIsProcessing(false);
+    setCancelling(true);
   };
 
   // Export 1: ZIP of Split Sentence WAVs
@@ -675,7 +689,7 @@ export const BatchTab: React.FC<BatchTabProps> = ({ engineReady }) => {
                       min={1}
                       max={8}
                       value={maxAttempts}
-                      onChange={(e) => setMaxAttempts(Number(e.target.value))}
+                      onChange={(e) => setMaxAttempts(Math.min(8, Math.max(1, Math.round(Number(e.target.value)) || 1)))}
                       className="number-input"
                     />
                   </div>
@@ -708,8 +722,9 @@ export const BatchTab: React.FC<BatchTabProps> = ({ engineReady }) => {
                 <button
                   className="sample-btn danger-btn"
                   onClick={cancelBatchProcessing}
+                  disabled={cancelling}
                 >
-                  <XCircle size={16} /> 停止批次處理
+                  <XCircle size={16} /> {cancelling ? "正在停止..." : "停止批次處理"}
                 </button>
               ) : (
                 <button

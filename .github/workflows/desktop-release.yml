@@ -50,7 +50,9 @@ jobs:
       - name: Fetch bundled g2p data
         shell: bash
         run: |
-          python3 scripts/fetch_g2p_data.py
+          PY=$(command -v python3 || command -v python)
+          "$PY" scripts/fetch_g2p_data.py
+          test -n "$(ls -A desktop/src-tauri/resources/g2p-data 2>/dev/null)" || { echo "g2p-data is empty"; exit 1; }
 
       - name: Install Desktop Frontend Dependencies
         run: |
