@@ -81,3 +81,22 @@ impl From<ort::Error> for EngineError {
 }
 
 pub type Result<T, E = EngineError> = std::result::Result<T, E>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Context;
+
+    #[test]
+    fn ort_errors_stay_classified_through_context() {
+        let e = anyhow::Error::from(ort::Error::new("boom")).context("loading prefill session");
+        assert!(matches!(EngineError::from(e), EngineError::Ort(_)));
+        let e = anyhow::anyhow!("plain");
+        assert!(matches!(EngineError::from(e), EngineError::Model(_)));
+        let r: anyhow::Result<()> = Err(anyhow::Error::from(ort::Error::new("x"))).context("c");
+        assert!(matches!(
+            EngineError::from(r.unwrap_err()),
+            EngineError::Ort(_)
+        ));
+    }
+}

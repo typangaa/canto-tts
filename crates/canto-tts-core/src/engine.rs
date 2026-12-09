@@ -13,6 +13,7 @@
 //! # Ok(()) }
 //! ```
 
+use std::cell::Cell;
 use std::ops::ControlFlow;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -221,8 +222,10 @@ pub type ProgressFn = Arc<dyn Fn(&Progress) + Send + Sync>;
 pub struct SynthControl {
     pub cancel: CancelToken,
     /// Called at phase changes and after every generated frame. It runs on the synthesis
-    /// thread while the model sessions are locked: keep it fast and do not call back into the
-    /// same engine from it. A panic is caught and silences further callbacks of that call.
+    /// thread while the model sessions are locked: keep it fast. Calling `synthesize` or
+    /// `encode_reference` from it returns [`EngineError::InvalidOptions`] instead of
+    /// deadlocking (`phonemize` is fine). A panic is caught and silences further callbacks of
+    /// that call (with `panic = "abort"` it aborts the process instead).
     pub progress: Option<ProgressFn>,
 }
 
@@ -290,6 +293,37 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+thread_local! {
+    /// Set while a progress callback runs on this thread; the engine refuses re-entrant calls
+    /// (they would deadlock on the sessions lock).
+    static IN_PROGRESS_CB: Cell<bool> = const { Cell::new(false) };
+}
+
+fn reject_reentrancy() -> Result<()> {
+    if IN_PROGRESS_CB.with(Cell::get) {
+        return Err(EngineError::InvalidOptions(
+            "engine called from its own progress callback".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Resets [`IN_PROGRESS_CB`] on drop, also when the callback unwinds.
+struct CbGuard;
+
+impl CbGuard {
+    fn enter() -> Self {
+        IN_PROGRESS_CB.with(|c| c.set(true));
+        CbGuard
+    }
+}
+
+impl Drop for CbGuard {
+    fn drop(&mut self) {
+        IN_PROGRESS_CB.with(|c| c.set(false));
+    }
+}
+
 /// Progress emitter that survives panicking callbacks.
 struct Sink<'a> {
     cb: Option<&'a ProgressFn>,
@@ -304,6 +338,7 @@ impl Sink<'_> {
             return;
         }
         if let Some(cb) = self.cb {
+            let _guard = CbGuard::enter();
             if catch_unwind(AssertUnwindSafe(|| cb(&p))).is_err() {
                 self.dead = true;
             }
@@ -352,6 +387,7 @@ impl CantoTts {
     /// Encode a reference clip (wav, mp3, flac, ogg/vorbis, aac, m4a) to a reusable voice.
     /// A one-entry cache keyed by (path, mtime, size) makes repeated calls free.
     pub fn encode_reference(&self, path: &Path) -> Result<VoiceRef> {
+        reject_reentrancy()?;
         let key: Option<RefKey> = std::fs::metadata(path).ok().map(|m| {
             let mtime = m
                 .modified()
@@ -387,6 +423,7 @@ impl CantoTts {
     /// Calls on one engine are serialised (one set of ONNX sessions); the lock is released
     /// between chunks and draws, so a cancelled call frees the engine promptly.
     pub fn synthesize(&self, req: &SynthRequest, ctl: &SynthControl) -> Result<SynthOutput> {
+        reject_reentrancy()?;
         let t0 = Instant::now();
         if req.quality != Quality::None && req.params.sample_mode == SampleMode::Greedy {
             return Err(EngineError::InvalidOptions(
@@ -537,5 +574,50 @@ impl CantoTts {
             truncated,
             wall_s: t0.elapsed().as_secs_f64(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_recovers_from_poisoning() {
+        let m = Arc::new(Mutex::new(5u32));
+        let m2 = Arc::clone(&m);
+        let _ = std::thread::spawn(move || {
+            let _g = m2.lock().unwrap();
+            panic!("poison");
+        })
+        .join();
+        assert!(m.is_poisoned());
+        assert_eq!(*lock(&m), 5);
+    }
+
+    #[test]
+    fn reentrancy_flag_is_scoped_to_callback() {
+        assert!(reject_reentrancy().is_ok());
+        let cb: ProgressFn = Arc::new(|_| {
+            assert!(matches!(
+                reject_reentrancy(),
+                Err(EngineError::InvalidOptions(_))
+            ));
+        });
+        let mut sink = Sink {
+            cb: Some(&cb),
+            dead: false,
+            last: None,
+        };
+        sink.emit(Progress {
+            chunk: 0,
+            n_chunks: 1,
+            draw: 0,
+            max_draws: 1,
+            frame: 0,
+            max_frames: 1,
+            phase: Phase::Preparing,
+        });
+        assert!(!sink.dead);
+        assert!(reject_reentrancy().is_ok());
     }
 }

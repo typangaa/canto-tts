@@ -194,3 +194,35 @@ fn cancel_is_prompt_and_engine_recovers_after_callback_panic() {
     let again = tts.synthesize(&req, &SynthControl::default()).unwrap();
     assert_eq!(again.audio.interleaved, out.audio.interleaved);
 }
+
+/// Calling `synthesize` / `encode_reference` from the progress callback must fail fast with
+/// `InvalidOptions` instead of deadlocking on the sessions lock; `phonemize` stays allowed.
+#[test]
+fn reentrant_calls_from_progress_callback_are_rejected() {
+    let Some(tts) = engine() else { return };
+    let results: Arc<Mutex<Vec<(bool, bool, bool)>>> = Arc::default();
+    let r2 = results.clone();
+    let ctl = SynthControl {
+        cancel: CancelToken::new(),
+        progress: Some(Arc::new(move |_| {
+            let synth = matches!(
+                tts.synthesize(&SynthRequest::new("你好"), &SynthControl::default()),
+                Err(EngineError::InvalidOptions(_))
+            );
+            let enc = matches!(
+                tts.encode_reference(std::path::Path::new("/nonexistent.wav")),
+                Err(EngineError::InvalidOptions(_))
+            );
+            let ph = tts.phonemize("你好").is_ok();
+            r2.lock().unwrap().push((synth, enc, ph));
+        })),
+    };
+    let mut req = SynthRequest::new("你好嗎");
+    req.seed = Some(3);
+    tts.synthesize(&req, &ctl).expect("outer call completes");
+    let r = results.lock().unwrap();
+    assert!(!r.is_empty());
+    assert!(r.iter().all(|&(a, b, c)| a && b && c), "{r:?}");
+    // flag is cleared afterwards
+    assert!(tts.synthesize(&req, &SynthControl::default()).is_ok());
+}

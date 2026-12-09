@@ -61,7 +61,8 @@ impl DurationSelector {
         let idx = self.seen;
         self.seen += 1;
         let better = match self.best {
-            None => true,
+            // a non-finite score (NaN / zero-length draw) never becomes the kept draw
+            None => score.is_finite(),
             Some((_, b)) => score < b,
         };
         if better {
@@ -155,6 +156,16 @@ mod tests {
         assert!(!s.push(1.0)); // truncated, ratio 0.25, score ln4
         assert_eq!(s.best_index(), Some(1)); // |ln 7.5| > |ln 0.25|
         assert!(s.push(5.0)); // ratio 1.25, in window
+        assert_eq!(s.best_index(), Some(2));
+    }
+
+    #[test]
+    fn non_finite_score_is_never_kept() {
+        let mut s = DurationSelector::new(4.0, 0.5, 1.8);
+        assert!(!s.push(f64::NAN));
+        assert!(!s.push(0.0));
+        assert_eq!(s.best_index(), None);
+        assert!(!s.push(30.0));
         assert_eq!(s.best_index(), Some(2));
     }
 

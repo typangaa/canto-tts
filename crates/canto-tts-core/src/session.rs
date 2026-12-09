@@ -50,10 +50,10 @@ impl Sessions {
 
     pub fn load_with(bundle: &ModelBundle, opts: &SessionOptions) -> anyhow::Result<Self> {
         let intra = opts.intra_threads.max(1);
-        let env = process_environment(opts)?;
+        let (env, use_shared) = process_environment(opts)?;
         let tts_dir = bundle.tts_dir();
         let codec_dir = bundle.codec_dir();
-        let intra = if opts.shared_pool { 0 } else { intra };
+        let intra = if use_shared { 0 } else { intra };
         let spin = opts.spinning;
 
         let prefill = make_session(
@@ -199,24 +199,41 @@ impl Sessions {
 /// ONNX Runtime allows exactly one environment per process, for the whole process lifetime
 /// (even after every session is dropped), so it is created once and shared by every load.
 /// It is always built with a global thread pool configured from the *first* load's
-/// `intra_threads` / `spinning`; a later load with `shared_pool` uses that pool as is, while
-/// `shared_pool: false` loads give each session its own independent pool.
-fn process_environment(opts: &SessionOptions) -> anyhow::Result<ort::environment::Environment> {
-    static ENV: Mutex<Option<ort::environment::Environment>> = Mutex::new(None);
+/// `intra_threads` / `spinning` ("restart to change the shared pool"). A later load that asks
+/// for `shared_pool` with different settings cannot get them: it falls back to independent
+/// per-session pools with its own settings and logs a warning. `shared_pool: false` loads
+/// always get independent pools.
+///
+/// Returns the environment and whether the shared pool may be used for these options.
+fn process_environment(
+    opts: &SessionOptions,
+) -> anyhow::Result<(ort::environment::Environment, bool)> {
+    static ENV: Mutex<Option<(ort::environment::Environment, SessionOptions)>> = Mutex::new(None);
     let mut guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(env) = guard.as_ref() {
-        return Ok(env.clone());
+    if let Some((env, first)) = guard.as_ref() {
+        let same = first.intra_threads.max(1) == opts.intra_threads.max(1)
+            && first.spinning == opts.spinning;
+        if opts.shared_pool && !same {
+            eprintln!(
+                "canto-tts-core: the process-wide shared thread pool was created with \
+                 threads={} spinning={}; this load asked for threads={} spinning={}, so it uses \
+                 independent per-session pools instead (restart the process to change the \
+                 shared pool)",
+                first.intra_threads.max(1),
+                first.spinning,
+                opts.intra_threads.max(1),
+                opts.spinning
+            );
+        }
+        return Ok((env.clone(), opts.shared_pool && same));
     }
     let pool = ort::environment::GlobalThreadPoolOptions::default()
-        .with_intra_threads(opts.intra_threads.max(1))
-        .map_err(|e| anyhow::anyhow!("{e}"))?
-        .with_inter_threads(1)
-        .map_err(|e| anyhow::anyhow!("{e}"))?
-        .with_spin_control(opts.spinning)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        .with_intra_threads(opts.intra_threads.max(1))?
+        .with_inter_threads(1)?
+        .with_spin_control(opts.spinning)?;
     let env = ort::init().with_global_thread_pool(pool).build()?;
-    *guard = Some(env.clone());
-    Ok(env)
+    *guard = Some((env.clone(), *opts));
+    Ok((env, opts.shared_pool))
 }
 
 /// `intra_threads == 0` means "use the environment's shared pool" (no per-session threads set).
@@ -228,23 +245,28 @@ fn make_session(
 ) -> anyhow::Result<Session> {
     let mut b = Session::builder(env)?
         .with_optimization_level(GraphOptimizationLevel::All)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        .map_err(ort_err)?;
     if intra_threads > 0 {
         b = b
             .with_independent_thread_pool()
-            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .map_err(ort_err)?
             .with_intra_threads(intra_threads)
-            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .map_err(ort_err)?
             .with_inter_threads(1)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            .map_err(ort_err)?;
         if !spinning {
             b = b
                 .with_intra_op_spinning(false)
-                .map_err(|e| anyhow::anyhow!("{e}"))?
+                .map_err(ort_err)?
                 .with_inter_op_spinning(false)
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
+                .map_err(ort_err)?;
         }
     }
-    b.commit_from_file(path)
-        .map_err(|e| anyhow::anyhow!(e.to_string()))
+    Ok(b.commit_from_file(path)?)
+}
+
+/// Keep the `ort::Error` type (so `EngineError` classifies it as `Ort`), dropping the
+/// non-`Send` recovery payload.
+fn ort_err(e: ort::Error<ort::session::builder::SessionBuilder>) -> ort::Error {
+    e.into()
 }

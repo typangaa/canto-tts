@@ -113,3 +113,17 @@ fn symphonia_codes_vs_wav() {
         }
     }
 }
+
+#[test]
+fn opus_is_rejected_by_name() {
+    let Some(src) = source_wav() else { return };
+    let dir = tmpdir("opus");
+    let Some(f) = convert(&src, &dir, "opus", &["-c:a", "libopus"]) else {
+        eprintln!("SKIP opus: ffmpeg missing or libopus unavailable");
+        return;
+    };
+    match read_audio(&f, 30.0) {
+        Err(EngineError::UnsupportedAudio(m)) => assert!(m.contains("Opus"), "{m}"),
+        other => panic!("expected UnsupportedAudio, got {other:?}"),
+    }
+}

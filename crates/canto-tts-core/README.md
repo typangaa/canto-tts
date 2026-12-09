@@ -16,18 +16,20 @@ meant for applications.
 | `EngineConfig { model_dir, g2p_data_dir, threads, spinning, shared_thread_pool }` | how to load; `EngineConfig::new(model_dir, g2p_dir)` has sane defaults |
 | `CantoTts::load(&cfg) -> Result<CantoTts, EngineError>` | load model + frontend; `CantoTts` is `Send + Sync` |
 | `tts.phonemize(text)` | text to phoneme string |
-| `tts.encode_reference(path) -> VoiceRef` | encode a reference clip once (wav, mp3, flac, ogg/vorbis, aac, m4a); `VoiceRef` is a cheap `Arc` handle |
+| `tts.encode_reference(path) -> VoiceRef` | encode a reference clip once (wav, mp3, flac, ogg/vorbis, aac, m4a; **Opus is not supported** and is rejected by name); `VoiceRef` is a cheap `Arc` handle |
 | `tts.synthesize(&SynthRequest, &SynthControl) -> SynthOutput` | the one synthesis call |
 | `SynthRequest { text, voice, params, seed, quality, chunking }` | `SynthRequest::new(text)` fills defaults |
 | `SynthControl { cancel: CancelToken, progress }` | cancellation + progress callback |
-| `SynthOutput { audio, seed, chunks, truncated, wall_s }` | audio (24 kHz-class f32), the seed actually used, per-chunk report |
+| `SynthOutput { audio, seed, chunks, truncated, wall_s }` | audio (48 kHz stereo f32, per the codec metadata: `sample_rate` 48000, `channels` 2), the seed actually used, per-chunk report |
 | `EngineError` | `Cancelled`, `EmptyText`, `InvalidOptions`, `UnsupportedAudio`, `ReferenceTooShort`, `EmptyGeneration`, `Model`, `Io`, `Ort` |
 
 Behaviour worth knowing:
 
 * **Chunking** (default on): text is split at sentence ends (`。！？!?；;…`, newlines, `.` before
   whitespace), tiny fragments are merged into neighbours, sentences over `max_chunk_chars`
-  (80) are split at commas. A single sentence is passed through untouched, so it behaves
+  (80) are split at commas, then at spaces, and finally hard at `max_chunk_chars` (preferring
+  a CJK/ASCII transition, never inside an ASCII word), so nothing is left over-long. Merged
+  chunks keep the original spacing; `.` after `Mr`/`Dr`/`U.S`/`e.g`/... is not a sentence end. A single sentence is passed through untouched, so it behaves
   exactly like a plain single call. Chunks are joined with `silence_ms` (150) of silence. One
   RNG stream (the seed) runs through the whole call.
 * **Quality** `DurationFilter { max_attempts }` runs per chunk: up to N draws, keep the one
@@ -37,13 +39,18 @@ Behaviour worth knowing:
   `Err(Cancelled)` within a frame or two.
 * **Progress** fires at phase changes and after every frame. `(chunk, draw)` never decreases,
   `frame` never decreases within a draw. The callback runs on the synthesis thread while the
-  model is locked: keep it quick and do not call the engine from it. A panicking callback is
-  caught and silenced for the rest of that call; the engine stays usable. Poisoned locks are
-  recovered (the sessions carry no state between calls).
+  model is locked: keep it quick. Calling `synthesize` / `encode_reference` from it returns
+  `InvalidOptions` (it would deadlock); `phonemize` is fine. A panicking callback is caught
+  and silenced for the rest of that call; the engine stays usable. **With `panic = "abort"`
+  a callback panic aborts the whole process**, so keep the callback panic-free and, in an
+  app, run `synthesize` via `spawn_blocking` and handle the `JoinError` (with unwinding
+  panics enabled). Poisoned locks are recovered (the sessions carry no state between calls).
 * **Concurrency**: one engine = one set of ONNX sessions, so `synthesize` calls are serialised.
   Share one `Arc<CantoTts>`. (ONNX Runtime allows a single environment per process; it is
   created on the first `load` and reused by later ones, so reloading a model is fine, but the
-  shared thread-pool size/spinning are fixed by the first load.)
+  shared thread-pool size/spinning are fixed by the first load: **restart the process to
+  change the shared pool**. A later `load` that asks for a shared pool with different
+  `threads`/`spinning` gets independent per-session pools instead and a warning on stderr.)
 * **Idle CPU**: by default all sessions share one ONNX thread pool with spinning disabled, so
   the process does not burn CPU between calls.
 
@@ -78,7 +85,9 @@ canto-tts --model-dir onnx_weights --g2p-data g2p-data -o out.wav --quality dura
 
 Flags: `--model-dir/--g2p-data` (env `CANTO_MODEL_DIR` / `CANTO_G2P_DATA`), `-o`, `--ref`,
 `--mode fixed|full|greedy`, `--seed`, `--quality none|duration-filter`, `--attempts`,
-`--threads`, `--no-chunk`, `--silence-ms`, `--phonemize`, `--report-json`. Ctrl-C cancels
+`--threads`, `--spin` (let ONNX worker threads busy-wait; faster, burns idle CPU),
+`--per-session-pools` (one thread pool per session instead of the shared pool), `--no-chunk`,
+`--silence-ms`, `--phonemize`, `--report-json`. Ctrl-C cancels
 cleanly (a second Ctrl-C quits at once).
 
 ## Using from Tauri (D2)
@@ -92,6 +101,7 @@ cleanly (a second Ctrl-C quits at once).
   app. Keep the closure cheap (it is called per frame, about 12 per second of audio).
 * Cancel: store the `CancelToken` per job in state; a `cancel_tts` command calls
   `token.cancel()`. `synthesize` then returns `EngineError::Cancelled`.
+* AAC/M4A clips: encoder priming is trimmed (1024 frames assumed when the file does not report it); clips whose sample rate or channel count changes mid-stream are rejected.
 * Encode a reference voice once with `encode_reference` and keep the `VoiceRef` (cheap clone)
   for the batch.
 * Ship the **g2p data directory** and the **model directory** (`onnx_weights`) as bundled
@@ -106,7 +116,7 @@ let app2 = app.clone();
 let out = tauri::async_runtime::spawn_blocking(move || {
     let ctl = SynthControl {
         cancel: token,
-        progress: Some(Arc::new(move |p| { let _ = app2.emit("tts-progress", ProgressDto::from(p)); })),
+        progress: Some(Arc::new(move |p| { let _ = app2.emit("tts-progress", ProgressDto::from(*p)); })),
     };
     tts.synthesize(&req, &ctl)
 })
