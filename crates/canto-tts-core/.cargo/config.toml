@@ -1,6 +1,0 @@
-# sentencepiece-sys vendors protobuf-lite (namespace google::protobuf) and ort-sys links a static
-# onnxruntime with its own, different protobuf. Both define the same symbols, which causes
-# duplicate-symbol link errors, or SIGSEGV in Model::Load when forced. Renaming the namespace of the
-# sentencepiece-vendored copy keeps the two protobuf runtimes fully separate.
-[env]
-CXXFLAGS = "-Dgoogle=sp_google"

@@ -189,7 +189,7 @@ pub fn safe_prepare_text(text: &str) -> Result<String> {
 pub struct PhonemeEncoder {
     added: HashMap<String, i32>,
     pattern: Option<regex::Regex>,
-    sp: sentencepiece::SentencePieceProcessor,
+    sp: crate::spm::SentencePiece,
 }
 
 impl PhonemeEncoder {
@@ -202,8 +202,7 @@ impl PhonemeEncoder {
             .with_context(|| format!("failed to parse {}", added_path.display()))?;
 
         let model_path = model_dir.join("tokenizer.model");
-        let sp = sentencepiece::SentencePieceProcessor::open(&model_path)
-            .map_err(|e| anyhow!(e.to_string()))
+        let sp = crate::spm::SentencePiece::open(&model_path)
             .with_context(|| format!("failed to open {}", model_path.display()))?;
 
         // Sort by character length descending, then lexicographically.
@@ -235,25 +234,14 @@ impl PhonemeEncoder {
     /// matched added tokens map directly to their ids.
     pub fn encode(&self, text: &str) -> Result<Vec<i32>> {
         let Some(pattern) = &self.pattern else {
-            let pieces = self
-                .sp
-                .encode(text)
-                .map_err(|e| anyhow!(e.to_string()))?;
-            return Ok(pieces.into_iter().map(|p| p.id as i32).collect());
+            return Ok(self.sp.encode(text));
         };
 
         let mut ids: Vec<i32> = Vec::new();
         let mut last = 0usize;
         for m in pattern.find_iter(text) {
             if m.start() > last {
-                let plain = &text[last..m.start()];
-                if !plain.is_empty() {
-                    let pieces = self
-                        .sp
-                        .encode(plain)
-                        .map_err(|e| anyhow!(e.to_string()))?;
-                    ids.extend(pieces.into_iter().map(|p| p.id as i32));
-                }
+                ids.extend(self.sp.encode(&text[last..m.start()]));
             }
             if let Some(id) = self.added.get(m.as_str()) {
                 ids.push(*id);
@@ -261,14 +249,7 @@ impl PhonemeEncoder {
             last = m.end();
         }
         if last < text.len() {
-            let plain = &text[last..];
-            if !plain.is_empty() {
-                let pieces = self
-                    .sp
-                    .encode(plain)
-                    .map_err(|e| anyhow!(e.to_string()))?;
-                ids.extend(pieces.into_iter().map(|p| p.id as i32));
-            }
+            ids.extend(self.sp.encode(&text[last..]));
         }
         Ok(ids)
     }

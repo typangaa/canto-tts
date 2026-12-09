@@ -3,3 +3,4 @@
 pub mod frontend;
 pub mod manifest;
 pub mod session;
+pub mod spm;
