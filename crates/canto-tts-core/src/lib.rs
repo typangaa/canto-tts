@@ -1,6 +1,9 @@
 //! canto-tts-core: Rust-native engine for canto-tts (feasibility spike, see examples/spike_ort.rs).
 
 pub mod frontend;
+pub mod generate;
 pub mod manifest;
+pub mod rng;
+pub mod sampling;
 pub mod session;
 pub mod spm;
