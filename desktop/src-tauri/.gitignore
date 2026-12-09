@@ -6,6 +6,5 @@
 # will have schema files for capabilities auto-completion
 /gen/schemas
 
-# PyInstaller sidecar binary — built by scripts/build_sidecar.py (also run
-# in .github/workflows/desktop-release.yml CI), never committed
-/bin/
+# g2p data resource — fetched by scripts/fetch_g2p_data.py, never committed
+/resources/g2p-data/
