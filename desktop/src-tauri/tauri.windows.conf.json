@@ -1,0 +1,11 @@
+{
+  "bundle": {
+    "resources": {
+      "resources/g2p-data/": "g2p-data/",
+      "winrt/DirectML.dll": "DirectML.dll",
+      "winrt/msvcp140.dll": "msvcp140.dll",
+      "winrt/vcruntime140.dll": "vcruntime140.dll",
+      "winrt/vcruntime140_1.dll": "vcruntime140_1.dll"
+    }
+  }
+}

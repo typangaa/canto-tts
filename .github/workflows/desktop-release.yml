@@ -21,7 +21,7 @@ jobs:
         include:
           - platform: 'macos-latest'
             args: '--target aarch64-apple-darwin'
-          - platform: 'ubuntu-22.04'
+          - platform: 'ubuntu-24.04'
             args: ''
           - platform: 'windows-latest'
             args: ''
@@ -44,22 +44,39 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Add Rust target for macOS ARM64
         if: matrix.platform == 'macos-latest'
         run: rustup target add aarch64-apple-darwin
 
       - name: Install Linux dependencies
-        if: matrix.platform == 'ubuntu-22.04'
+        if: matrix.platform == 'ubuntu-24.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev pkg-config
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libdbus-1-dev pkg-config
 
       - name: Fetch bundled g2p data
         shell: bash
         run: |
-          PY=$(command -v python3 || command -v python)
-          "$PY" scripts/fetch_g2p_data.py
+          python scripts/fetch_g2p_data.py
           test -n "$(ls -A desktop/src-tauri/resources/g2p-data 2>/dev/null)" || { echo "g2p-data is empty"; exit 1; }
+
+      - name: Stage Windows runtime DLLs (DirectML + MSVC C++ runtime)
+        if: matrix.platform == 'windows-latest'
+        shell: bash
+        run: |
+          cd desktop/src-tauri
+          cargo build --release -p ort-sys
+          mkdir -p winrt
+          DML=$(find target "$LOCALAPPDATA/ort.pyke.io" -iname DirectML.dll 2>/dev/null | head -1)
+          test -n "$DML" || { echo "DirectML.dll not found"; exit 1; }
+          cp "$DML" winrt/DirectML.dll
+          for f in msvcp140.dll vcruntime140.dll vcruntime140_1.dll; do cp "/c/Windows/System32/$f" winrt/; done
+          ls -la winrt
 
       - name: Install Desktop Frontend Dependencies
         run: |
