@@ -8,9 +8,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{Context, bail};
+use anyhow::{bail, Context};
 use ndarray::ArrayD;
-use ort::session::{Session, SessionInputValue, builder::GraphOptimizationLevel};
+use ort::session::{builder::GraphOptimizationLevel, Session, SessionInputValue};
 use ort::value::Tensor;
 
 fn main() -> anyhow::Result<()> {
@@ -108,7 +108,10 @@ fn main() -> anyhow::Result<()> {
             .with_context(|| format!("no loaded session for '{}'", session_file))?;
 
         let mut feeds: Vec<(Cow<str>, SessionInputValue)> = Vec::new();
-        for input in capture["inputs"].as_array().context("inputs must be an array")? {
+        for input in capture["inputs"]
+            .as_array()
+            .context("inputs must be an array")?
+        {
             let name = input["name"]
                 .as_str()
                 .with_context(|| format!("{}.inputs[].name missing", tag))?;
@@ -132,7 +135,10 @@ fn main() -> anyhow::Result<()> {
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         println!("RUN {} {:.2} ms", tag, ms);
 
-        for output in capture["outputs"].as_array().context("outputs must be an array")? {
+        for output in capture["outputs"]
+            .as_array()
+            .context("outputs must be an array")?
+        {
             let name = output["name"]
                 .as_str()
                 .with_context(|| format!("{}.outputs[].name missing", tag))?;
@@ -188,8 +194,7 @@ fn main() -> anyhow::Result<()> {
 
 /// Recursively collect every file ending in `.onnx` under `dir`.
 fn collect_onnx_files(dir: &Path, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
-    for entry in std::fs::read_dir(dir).with_context(|| format!("reading dir {}", dir.display()))?
-    {
+    for entry in std::fs::read_dir(dir).with_context(|| format!("reading dir {}", dir.display()))? {
         let entry = entry?;
         let path = entry.path();
         if path.is_dir() {

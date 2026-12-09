@@ -3,12 +3,32 @@ name = "canto-tts-core"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "Spike: Rust-native ONNX Runtime engine for canto-tts"
+description = "Rust-native ONNX Runtime engine for canto-tts (Cantonese text-to-speech)"
 license = "Apache-2.0"
 
 [dependencies]
 ort = "=2.0.0-rc.15"
 ndarray = "0.17"
-ndarray-npy = { version = "0.11", default-features = false }
 serde_json = "1"
 anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+regex = "1"
+canto-hk-g2p = { git = "https://github.com/typangaa/canto-hk-g2p", rev = "22e69def2cebb367301830b8bcc9964964cc2058", default-features = false }
+hound = "3.5.1"
+thiserror = "2"
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "ogg", "vorbis", "aac", "isomp4", "wav", "pcm"] }
+clap = { version = "4.6.10", features = ["derive", "env"], optional = true }
+ctrlc = { version = "3", optional = true }
+
+[features]
+default = []
+# Command-line binary (`canto-tts`).
+cli = ["dep:clap", "dep:ctrlc"]
+
+[[bin]]
+name = "canto-tts"
+path = "src/bin/canto-tts.rs"
+required-features = ["cli"]
+
+[dev-dependencies]
+ndarray-npy = { version = "0.11", default-features = false }
