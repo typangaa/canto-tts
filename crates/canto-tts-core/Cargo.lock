@@ -115,7 +115,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 [[package]]
 name = "canto-hk-g2p"
 version = "2.6.1"
-source = "git+https://github.com/typangaa/canto-hk-g2p?branch=feat%2Foptional-pyo3#590d79d38f2c907e087d10cbea9fd1e04e42ad1c"
+source = "git+https://github.com/typangaa/canto-hk-g2p?rev=22e69def2cebb367301830b8bcc9964964cc2058#22e69def2cebb367301830b8bcc9964964cc2058"
 dependencies = [
  "memmap2",
  "rayon",
