@@ -122,8 +122,8 @@ pub struct RequestRows {
 
 impl ModelBundle {
     pub fn load(model_dir: &Path) -> anyhow::Result<Self> {
-        let model_dir = std::path::absolute(model_dir)
-            .context("failed to make model_dir absolute")?;
+        let model_dir =
+            std::path::absolute(model_dir).context("failed to make model_dir absolute")?;
 
         let candidates = [
             "browser_poc_manifest.json",
@@ -161,8 +161,10 @@ impl ModelBundle {
         let manifest: Manifest = serde_json::from_str(&manifest_text)
             .with_context(|| format!("failed to parse {}", manifest_path.display()))?;
 
-        let tts_meta_path = Self::resolve_relative_impl(&manifest_dir, &manifest.model_files.tts_meta);
-        let codec_meta_path = Self::resolve_relative_impl(&manifest_dir, &manifest.model_files.codec_meta);
+        let tts_meta_path =
+            Self::resolve_relative_impl(&manifest_dir, &manifest.model_files.tts_meta);
+        let codec_meta_path =
+            Self::resolve_relative_impl(&manifest_dir, &manifest.model_files.codec_meta);
 
         let tts_meta_text = std::fs::read_to_string(&tts_meta_path)
             .with_context(|| format!("failed to read {}", tts_meta_path.display()))?;
@@ -199,7 +201,10 @@ impl ModelBundle {
         let normalized = rel.replace('\\', "/");
         for (legacy, canonical) in [
             ("MOSS-TTS-Nano-ONNX-CPU", "MOSS-TTS-Nano-100M-ONNX"),
-            ("MOSS-Audio-Tokenizer-Nano-ONNX-CPU", "MOSS-Audio-Tokenizer-Nano-ONNX"),
+            (
+                "MOSS-Audio-Tokenizer-Nano-ONNX-CPU",
+                "MOSS-Audio-Tokenizer-Nano-ONNX",
+            ),
         ] {
             if format!("/{normalized}/").contains(&format!("/{legacy}/")) {
                 let rewritten = manifest_dir.join(rel.replace(legacy, canonical));
@@ -232,7 +237,11 @@ impl ModelBundle {
             .collect()
     }
 
-    pub fn build_audio_prefix_rows(&self, codes: &[Vec<i32>], slot_token_id: Option<i32>) -> Vec<Vec<i32>> {
+    pub fn build_audio_prefix_rows(
+        &self,
+        codes: &[Vec<i32>],
+        slot_token_id: Option<i32>,
+    ) -> Vec<Vec<i32>> {
         let row_width = self.manifest.tts_config.n_vq + 1;
         let slot = slot_token_id.unwrap_or(self.manifest.tts_config.audio_user_slot_token_id);
 
@@ -241,7 +250,11 @@ impl ModelBundle {
             .map(|code_row| {
                 let mut row = vec![self.manifest.tts_config.audio_pad_token_id; row_width];
                 row[0] = slot;
-                for (index, &code) in code_row.iter().enumerate().take(self.manifest.tts_config.n_vq) {
+                for (index, &code) in code_row
+                    .iter()
+                    .enumerate()
+                    .take(self.manifest.tts_config.n_vq)
+                {
                     row[index + 1] = code;
                 }
                 row
@@ -254,12 +267,26 @@ impl ModelBundle {
         codes: &[Vec<i32>],
         text_token_ids: &[i32],
     ) -> anyhow::Result<RequestRows> {
-        let prefix = [&self.manifest.prompt_templates.user_prompt_prefix_token_ids[..], &[self.manifest.tts_config.audio_start_token_id]].concat();
+        let prefix = [
+            &self.manifest.prompt_templates.user_prompt_prefix_token_ids[..],
+            &[self.manifest.tts_config.audio_start_token_id],
+        ]
+        .concat();
 
         let mut suffix = vec![self.manifest.tts_config.audio_end_token_id];
-        suffix.extend_from_slice(&self.manifest.prompt_templates.user_prompt_after_reference_token_ids);
+        suffix.extend_from_slice(
+            &self
+                .manifest
+                .prompt_templates
+                .user_prompt_after_reference_token_ids,
+        );
         suffix.extend_from_slice(text_token_ids);
-        suffix.extend_from_slice(&self.manifest.prompt_templates.assistant_prompt_prefix_token_ids);
+        suffix.extend_from_slice(
+            &self
+                .manifest
+                .prompt_templates
+                .assistant_prompt_prefix_token_ids,
+        );
         suffix.push(self.manifest.tts_config.audio_start_token_id);
 
         let mut rows = self.build_text_rows(&prefix);
@@ -433,7 +460,6 @@ mod tests {
         let canonical_dir = manifest_dir.join("MOSS-TTS-Nano-100M-ONNX");
         fs::create_dir_all(&canonical_dir).ok();
 
-
         let canonical_file = canonical_dir.join("model.onnx");
         fs::write(&canonical_file, b"test").ok();
 
@@ -475,9 +501,11 @@ mod tests {
 
         let rel = "MOSS-TTS-Nano-ONNX-CPU/model.onnx";
         let resolved = bundle.resolve_relative(rel);
-        
+
         assert!(resolved.exists());
-        assert!(resolved.to_string_lossy().contains("MOSS-TTS-Nano-100M-ONNX"));
+        assert!(resolved
+            .to_string_lossy()
+            .contains("MOSS-TTS-Nano-100M-ONNX"));
 
         fs::remove_dir_all(&temp_base).ok();
     }

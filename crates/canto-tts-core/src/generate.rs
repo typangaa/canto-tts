@@ -128,19 +128,29 @@ pub fn generate_frames_probed(
         .get("audio_codebook_sizes")
         .and_then(|v| v.get(0))
         .and_then(|v| v.as_u64())
-        .ok_or_else(|| anyhow!("model_config.audio_codebook_sizes[0] missing"))? as usize;
+        .ok_or_else(|| anyhow!("model_config.audio_codebook_sizes[0] missing"))?
+        as usize;
 
     // ---- prefill ----
     let prefill_feeds: Vec<(Cow<str>, SessionInputValue)> = vec![
-        (Cow::Borrowed("input_ids"), Tensor::from_array(rows.input_ids.clone())?.into()),
-        (Cow::Borrowed("attention_mask"), Tensor::from_array(rows.attention_mask.clone())?.into()),
+        (
+            Cow::Borrowed("input_ids"),
+            Tensor::from_array(rows.input_ids.clone())?.into(),
+        ),
+        (
+            Cow::Borrowed("attention_mask"),
+            Tensor::from_array(rows.attention_mask.clone())?.into(),
+        ),
     ];
     let mut outs = sessions.prefill.run(prefill_feeds)?;
-    let mut global_hidden = extract_last_hidden(&outs["global_hidden"].try_extract_array::<f32>()?)?;
+    let mut global_hidden =
+        extract_last_hidden(&outs["global_hidden"].try_extract_array::<f32>()?)?;
     let mut past_valid_length: i32 = rows.attention_mask.row(0).iter().sum();
     let mut past: HashMap<String, DynValue> = HashMap::new();
     for name in &prefill_out_names[1..] {
-        let v = outs.remove(name).with_context(|| format!("prefill output {name} missing"))?;
+        let v = outs
+            .remove(name)
+            .with_context(|| format!("prefill output {name} missing"))?;
         past.insert(name.replace("present_", "past_"), v);
     }
     drop(outs);
@@ -158,19 +168,35 @@ pub fn generate_frames_probed(
             let mask = seen_mask(&prev_sets, n_vq, codebook);
             let session = sessions.local_greedy_frame.as_mut().unwrap();
             let feeds: Vec<(Cow<str>, SessionInputValue)> = vec![
-                (Cow::Borrowed("global_hidden"), Tensor::from_array(global_hidden.clone())?.into()),
-                (Cow::Borrowed("repetition_seen_mask"), Tensor::from_array(mask)?.into()),
+                (
+                    Cow::Borrowed("global_hidden"),
+                    Tensor::from_array(global_hidden.clone())?.into(),
+                ),
+                (
+                    Cow::Borrowed("repetition_seen_mask"),
+                    Tensor::from_array(mask)?.into(),
+                ),
                 (
                     Cow::Borrowed("repetition_penalty"),
                     Tensor::from_array(arr1(&[params.audio_repetition_penalty as f32]))?.into(),
                 ),
             ];
             let outs = session.run(feeds)?;
-            let cont = outs["should_continue"].try_extract_array::<i32>()?.iter().next().copied().unwrap_or(0) != 0;
+            let cont = outs["should_continue"]
+                .try_extract_array::<i32>()?
+                .iter()
+                .next()
+                .copied()
+                .unwrap_or(0)
+                != 0;
             if !cont {
                 break;
             }
-            frame = outs["frame_token_ids"].try_extract_array::<i32>()?.iter().copied().collect();
+            frame = outs["frame_token_ids"]
+                .try_extract_array::<i32>()?
+                .iter()
+                .copied()
+                .collect();
             record(&frame, &mut prev_sets);
         } else if use_fixed_graph {
             let mask = seen_mask(&prev_sets, n_vq, codebook);
@@ -179,17 +205,36 @@ pub fn generate_frames_probed(
             let audio_u: Vec<f32> = (0..n_vq).map(|_| clamp(rng.next_f64())).collect();
             let session = sessions.local_fixed_sampled_frame.as_mut().unwrap();
             let feeds: Vec<(Cow<str>, SessionInputValue)> = vec![
-                (Cow::Borrowed("global_hidden"), Tensor::from_array(global_hidden.clone())?.into()),
-                (Cow::Borrowed("repetition_seen_mask"), Tensor::from_array(mask)?.into()),
-                (Cow::Borrowed("assistant_random_u"), Tensor::from_array(arr1(&[assistant_u]))?.into()),
+                (
+                    Cow::Borrowed("global_hidden"),
+                    Tensor::from_array(global_hidden.clone())?.into(),
+                ),
+                (
+                    Cow::Borrowed("repetition_seen_mask"),
+                    Tensor::from_array(mask)?.into(),
+                ),
+                (
+                    Cow::Borrowed("assistant_random_u"),
+                    Tensor::from_array(arr1(&[assistant_u]))?.into(),
+                ),
                 (
                     Cow::Borrowed("audio_random_u"),
                     Tensor::from_array(Array2::from_shape_vec((1, n_vq), audio_u)?)?.into(),
                 ),
             ];
             let outs = session.run(feeds)?;
-            frame = outs["frame_token_ids"].try_extract_array::<i32>()?.iter().copied().collect();
-            let cont = outs["should_continue"].try_extract_array::<i32>()?.iter().next().copied().unwrap_or(0) != 0;
+            frame = outs["frame_token_ids"]
+                .try_extract_array::<i32>()?
+                .iter()
+                .copied()
+                .collect();
+            let cont = outs["should_continue"]
+                .try_extract_array::<i32>()?
+                .iter()
+                .next()
+                .copied()
+                .unwrap_or(0)
+                != 0;
             if !cont {
                 break;
             }
@@ -208,11 +253,22 @@ pub fn generate_frames_probed(
 
             // text decision
             let (text_logits, _, _, next) = cached_step(
-                session, &cached_out_names, &global_hidden, 0, 0, 0, 0, local_len, local_past,
+                session,
+                &cached_out_names,
+                &global_hidden,
+                0,
+                0,
+                0,
+                0,
+                local_len,
+                local_past,
             )?;
             local_past = next;
             local_len += 1;
-            let text_scores = [text_logits[slot as usize], text_logits[cfg.audio_end_token_id as usize]];
+            let text_scores = [
+                text_logits[slot as usize],
+                text_logits[cfg.audio_end_token_id as usize],
+            ];
             if let Some(p) = probe.as_mut() {
                 p(step, None, &text_scores);
             }
@@ -222,32 +278,62 @@ pub fn generate_frames_probed(
             }
             // first audio channel
             let (_, audio_logits, per_channel, next) = cached_step(
-                session, &cached_out_names, &global_hidden, text_token, 0, 0, 1, local_len, local_past,
+                session,
+                &cached_out_names,
+                &global_hidden,
+                text_token,
+                0,
+                0,
+                1,
+                local_len,
+                local_past,
             )?;
             local_past = next;
             local_len += 1;
             let mut token = sample_audio(
-                &audio_logits[0..per_channel], &prev_sets[0], params, rng,
-                step, 0, &mut probe,
+                &audio_logits[0..per_channel],
+                &prev_sets[0],
+                params,
+                rng,
+                step,
+                0,
+                &mut probe,
             )?;
             push_channel(&mut frame, &mut prev_sets, 0, token);
             for channel in 1..n_vq {
                 let (_, audio_logits, per_channel, next) = cached_step(
-                    session, &cached_out_names, &global_hidden, 0, token, (channel - 1) as i32, 2, local_len, local_past,
+                    session,
+                    &cached_out_names,
+                    &global_hidden,
+                    0,
+                    token,
+                    (channel - 1) as i32,
+                    2,
+                    local_len,
+                    local_past,
                 )?;
                 local_past = next;
                 local_len += 1;
                 let start = channel * per_channel;
                 token = sample_audio(
-                    &audio_logits[start..start + per_channel], &prev_sets[channel],
-                    params, rng, step, channel, &mut probe,
+                    &audio_logits[start..start + per_channel],
+                    &prev_sets[channel],
+                    params,
+                    rng,
+                    step,
+                    channel,
+                    &mut probe,
                 )?;
                 push_channel(&mut frame, &mut prev_sets, channel, token);
             }
         } else {
             // local_decoder fallback
-            let (text_logits, _) = local_decoder_step(&mut sessions.local_decoder, bundle, &global_hidden, 0, &[])?;
-            let text_scores = [text_logits[slot as usize], text_logits[cfg.audio_end_token_id as usize]];
+            let (text_logits, _) =
+                local_decoder_step(&mut sessions.local_decoder, bundle, &global_hidden, 0, &[])?;
+            let text_scores = [
+                text_logits[slot as usize],
+                text_logits[cfg.audio_end_token_id as usize],
+            ];
             if let Some(p) = probe.as_mut() {
                 p(step, None, &text_scores);
             }
@@ -256,13 +342,23 @@ pub fn generate_frames_probed(
                 break;
             }
             for channel in 0..n_vq {
-                let (_, audio_logits) =
-                    local_decoder_step(&mut sessions.local_decoder, bundle, &global_hidden, text_token, &frame)?;
+                let (_, audio_logits) = local_decoder_step(
+                    &mut sessions.local_decoder,
+                    bundle,
+                    &global_hidden,
+                    text_token,
+                    &frame,
+                )?;
                 let per_channel = audio_logits.len() / n_vq;
                 let start = channel * per_channel;
                 let token = sample_audio(
-                    &audio_logits[start..start + per_channel], &prev_sets[channel],
-                    params, rng, step, channel, &mut probe,
+                    &audio_logits[start..start + per_channel],
+                    &prev_sets[channel],
+                    params,
+                    rng,
+                    step,
+                    channel,
+                    &mut probe,
                 )?;
                 push_channel(&mut frame, &mut prev_sets, channel, token);
             }
@@ -276,21 +372,28 @@ pub fn generate_frames_probed(
             next_row[[0, 0, i + 1]] = t;
         }
         let mut feeds: Vec<(Cow<str>, SessionInputValue)> = vec![
-            (Cow::Borrowed("input_ids"), Tensor::from_array(next_row)?.into()),
+            (
+                Cow::Borrowed("input_ids"),
+                Tensor::from_array(next_row)?.into(),
+            ),
             (
                 Cow::Borrowed("past_valid_lengths"),
                 Tensor::from_array(arr1(&[past_valid_length]))?.into(),
             ),
         ];
         for name in &decode_in_names[2..] {
-            let v = past.remove(name).with_context(|| format!("missing past value {name}"))?;
+            let v = past
+                .remove(name)
+                .with_context(|| format!("missing past value {name}"))?;
             feeds.push((Cow::Owned(name.clone()), v.into()));
         }
         let mut outs = sessions.decode.run(feeds)?;
         global_hidden = extract_last_hidden(&outs["global_hidden"].try_extract_array::<f32>()?)?;
         past_valid_length += 1;
         for name in &decode_out_names[1..] {
-            let v = outs.remove(name).with_context(|| format!("decode output {name} missing"))?;
+            let v = outs
+                .remove(name)
+                .with_context(|| format!("decode output {name} missing"))?;
             past.insert(name.replace("present_", "past_"), v);
         }
         drop(outs);
@@ -306,7 +409,11 @@ fn names(onnx: &serde_json::Value, key: &str) -> Result<Vec<String>> {
         .and_then(|v| v.as_array())
         .ok_or_else(|| anyhow!("tts_meta.onnx.{key} missing"))?
         .iter()
-        .map(|v| v.as_str().map(str::to_owned).ok_or_else(|| anyhow!("non-string in {key}")))
+        .map(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| anyhow!("non-string in {key}"))
+        })
         .collect()
 }
 
@@ -350,12 +457,7 @@ fn record(frame: &[i32], prev_sets: &mut [BTreeSet<i32>]) {
     }
 }
 
-fn push_channel(
-    frame: &mut Vec<i32>,
-    prev_sets: &mut [BTreeSet<i32>],
-    channel: usize,
-    token: i32,
-) {
+fn push_channel(frame: &mut Vec<i32>, prev_sets: &mut [BTreeSet<i32>], channel: usize, token: i32) {
     frame.push(token);
     prev_sets[channel].insert(token);
 }
@@ -398,9 +500,14 @@ fn sample_audio(
         p(step, Some(channel), logits);
     }
     if !params.do_sample() {
-        return Ok(sampling::argmax_with_repetition_penalty(logits, prev_set, params.audio_repetition_penalty) as i32);
+        return Ok(sampling::argmax_with_repetition_penalty(
+            logits,
+            prev_set,
+            params.audio_repetition_penalty,
+        ) as i32);
     }
-    let penalized = sampling::apply_repetition_penalty(logits, prev_set, params.audio_repetition_penalty);
+    let penalized =
+        sampling::apply_repetition_penalty(logits, prev_set, params.audio_repetition_penalty);
     Ok(sampling::sample_from_scores(
         &penalized,
         params.audio_temperature,
@@ -424,18 +531,40 @@ fn cached_step(
     past: Vec<(String, ArrayD<f32>)>,
 ) -> Result<(Vec<f32>, Vec<f32>, usize, Vec<(String, ArrayD<f32>)>)> {
     let mut feeds: Vec<(Cow<str>, SessionInputValue)> = vec![
-        (Cow::Borrowed("global_hidden"), Tensor::from_array(global_hidden.clone())?.into()),
-        (Cow::Borrowed("text_token_id"), Tensor::from_array(arr1(&[text_token]))?.into()),
-        (Cow::Borrowed("audio_token_id"), Tensor::from_array(arr1(&[audio_token]))?.into()),
-        (Cow::Borrowed("channel_index"), Tensor::from_array(arr1(&[channel_index]))?.into()),
-        (Cow::Borrowed("step_type"), Tensor::from_array(arr1(&[step_type]))?.into()),
-        (Cow::Borrowed("past_valid_lengths"), Tensor::from_array(arr1(&[past_valid_length]))?.into()),
+        (
+            Cow::Borrowed("global_hidden"),
+            Tensor::from_array(global_hidden.clone())?.into(),
+        ),
+        (
+            Cow::Borrowed("text_token_id"),
+            Tensor::from_array(arr1(&[text_token]))?.into(),
+        ),
+        (
+            Cow::Borrowed("audio_token_id"),
+            Tensor::from_array(arr1(&[audio_token]))?.into(),
+        ),
+        (
+            Cow::Borrowed("channel_index"),
+            Tensor::from_array(arr1(&[channel_index]))?.into(),
+        ),
+        (
+            Cow::Borrowed("step_type"),
+            Tensor::from_array(arr1(&[step_type]))?.into(),
+        ),
+        (
+            Cow::Borrowed("past_valid_lengths"),
+            Tensor::from_array(arr1(&[past_valid_length]))?.into(),
+        ),
     ];
     for (name, arr) in past {
         feeds.push((Cow::Owned(name), Tensor::from_array(arr)?.into()));
     }
     let outs = session.run(feeds)?;
-    let text_logits: Vec<f32> = outs["text_logits"].try_extract_array::<f32>()?.iter().copied().collect();
+    let text_logits: Vec<f32> = outs["text_logits"]
+        .try_extract_array::<f32>()?
+        .iter()
+        .copied()
+        .collect();
     let audio = outs["audio_logits"].try_extract_array::<f32>()?;
     let per_channel = *audio.shape().last().unwrap_or(&0);
     let audio_logits: Vec<f32> = audio.iter().copied().collect();
@@ -456,17 +585,35 @@ fn local_decoder_step(
     frame_prefix: &[i32],
 ) -> Result<(Vec<f32>, Vec<f32>)> {
     let n_vq = bundle.manifest.tts_config.n_vq;
-    let mut prefix = Array2::<i32>::from_elem((1, n_vq - 1), bundle.manifest.tts_config.audio_pad_token_id);
+    let mut prefix =
+        Array2::<i32>::from_elem((1, n_vq - 1), bundle.manifest.tts_config.audio_pad_token_id);
     for (i, &t) in frame_prefix.iter().take(n_vq - 1).enumerate() {
         prefix[[0, i]] = t;
     }
     let feeds: Vec<(Cow<str>, SessionInputValue)> = vec![
-        (Cow::Borrowed("global_hidden"), Tensor::from_array(global_hidden.clone())?.into()),
-        (Cow::Borrowed("text_token_id"), Tensor::from_array(arr1(&[text_token]))?.into()),
-        (Cow::Borrowed("audio_prefix_token_ids"), Tensor::from_array(prefix)?.into()),
+        (
+            Cow::Borrowed("global_hidden"),
+            Tensor::from_array(global_hidden.clone())?.into(),
+        ),
+        (
+            Cow::Borrowed("text_token_id"),
+            Tensor::from_array(arr1(&[text_token]))?.into(),
+        ),
+        (
+            Cow::Borrowed("audio_prefix_token_ids"),
+            Tensor::from_array(prefix)?.into(),
+        ),
     ];
     let outs = session.run(feeds)?;
-    let text: Vec<f32> = outs["text_logits"].try_extract_array::<f32>()?.iter().copied().collect();
-    let audio: Vec<f32> = outs["audio_logits"].try_extract_array::<f32>()?.iter().copied().collect();
+    let text: Vec<f32> = outs["text_logits"]
+        .try_extract_array::<f32>()?
+        .iter()
+        .copied()
+        .collect();
+    let audio: Vec<f32> = outs["audio_logits"]
+        .try_extract_array::<f32>()?
+        .iter()
+        .copied()
+        .collect();
     Ok((text, audio))
 }

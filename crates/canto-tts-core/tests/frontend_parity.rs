@@ -35,7 +35,9 @@ fn frontend_matches_python_reference() {
             && got_ids == want_ids;
         if !ok {
             bad += 1;
-            eprintln!("MISMATCH {text:?}\n  jy  {jy:?}\n  ph  {ph:?}\n  ids {got_ids:?}\n  ref {r}");
+            eprintln!(
+                "MISMATCH {text:?}\n  jy  {jy:?}\n  ph  {ph:?}\n  ids {got_ids:?}\n  ref {r}"
+            );
         }
     }
     eprintln!("frontend parity: {}/{} exact", rows.len() - bad, rows.len());

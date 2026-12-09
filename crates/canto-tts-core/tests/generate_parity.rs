@@ -12,7 +12,11 @@ use canto_tts_core::session::Sessions;
 use serde_json::Value;
 
 fn i32s(v: &Value) -> Vec<i32> {
-    v.as_array().unwrap().iter().map(|x| x.as_i64().unwrap() as i32).collect()
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_i64().unwrap() as i32)
+        .collect()
 }
 
 fn top2_gap(scores: &[f32]) -> (f32, usize, usize) {
@@ -23,11 +27,17 @@ fn top2_gap(scores: &[f32]) -> (f32, usize, usize) {
 
 #[test]
 fn generate_matches_python() {
-    let (Ok(model_dir), Ok(ref_dir)) = (std::env::var("CANTO_MODEL_DIR"), std::env::var("CANTO_REF_DIR")) else {
+    let (Ok(model_dir), Ok(ref_dir)) = (
+        std::env::var("CANTO_MODEL_DIR"),
+        std::env::var("CANTO_REF_DIR"),
+    ) else {
         eprintln!("SKIP generate_parity: CANTO_MODEL_DIR / CANTO_REF_DIR not set");
         return;
     };
-    let threads: usize = std::env::var("CANTO_THREADS").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let threads: usize = std::env::var("CANTO_THREADS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1);
     let gen_dir = PathBuf::from(ref_dir).join("gen");
     let mut files: Vec<PathBuf> = std::fs::read_dir(&gen_dir)
         .unwrap()
@@ -36,7 +46,10 @@ fn generate_matches_python() {
         .collect();
     files.sort();
     if files.is_empty() {
-        eprintln!("SKIP generate_parity: no reference files in {}", gen_dir.display());
+        eprintln!(
+            "SKIP generate_parity: no reference files in {}",
+            gen_dir.display()
+        );
         return;
     }
     let bundle = ModelBundle::load(&PathBuf::from(model_dir)).unwrap();
@@ -62,13 +75,28 @@ fn generate_matches_python() {
             audio_top_k: p["audio_top_k"].as_u64().unwrap() as usize,
             audio_repetition_penalty: p["audio_repetition_penalty"].as_f64().unwrap(),
         };
-        let uniforms: Vec<f64> = rec["uniforms"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+        let uniforms: Vec<f64> = rec["uniforms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_f64().unwrap())
+            .collect();
         let want: Vec<Vec<i32>> = rec["frames"].as_array().unwrap().iter().map(i32s).collect();
         let mut rng = ReplayRng::new(uniforms.clone());
         let mut scores: Vec<(usize, Option<usize>, Vec<f32>)> = Vec::new();
-        let mut probe = |step: usize, ch: Option<usize>, s: &[f32]| scores.push((step, ch, s.to_vec()));
+        let mut probe =
+            |step: usize, ch: Option<usize>, s: &[f32]| scores.push((step, ch, s.to_vec()));
         let t = Instant::now();
-        let got = generate_frames_probed(&mut sessions, &bundle, &rows, &params, &mut rng, None, Some(&mut probe)).unwrap();
+        let got = generate_frames_probed(
+            &mut sessions,
+            &bundle,
+            &rows,
+            &params,
+            &mut rng,
+            None,
+            Some(&mut probe),
+        )
+        .unwrap();
         let dt = t.elapsed().as_secs_f64();
         let py = rec["py_seconds"].as_f64().unwrap_or(f64::NAN);
         eprintln!(
@@ -90,10 +118,17 @@ fn generate_matches_python() {
             }
         }
         if diverged.is_none() && got.len() != want.len() {
-            diverged = Some(format!("length differs: rust {} vs python {}", got.len(), want.len()));
+            diverged = Some(format!(
+                "length differs: rust {} vs python {}",
+                got.len(),
+                want.len()
+            ));
         }
         if diverged.is_none() && consumed != uniforms.len() {
-            diverged = Some(format!("uniforms consumed {consumed} vs python {}", uniforms.len()));
+            diverged = Some(format!(
+                "uniforms consumed {consumed} vs python {}",
+                uniforms.len()
+            ));
         }
         match diverged {
             None => {

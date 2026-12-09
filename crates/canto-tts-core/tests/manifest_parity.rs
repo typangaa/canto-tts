@@ -21,13 +21,29 @@ fn model_dir() -> Option<PathBuf> {
 fn request_rows_match_python() {
     let Some(dir) = model_dir() else { return };
     let bundle = ModelBundle::load(&dir).unwrap();
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/request_rows_ref.json");
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/request_rows_ref.json");
     let rows: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let codes = bundle.manifest.default_voice.prompt_audio_codes.clone();
     for r in &rows {
-        let ids: Vec<i32> = r["text_ids"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap() as i32).collect();
-        let want: Vec<Vec<i32>> = r["input_ids"].as_array().unwrap().iter()
-            .map(|row| row.as_array().unwrap().iter().map(|v| v.as_i64().unwrap() as i32).collect()).collect();
+        let ids: Vec<i32> = r["text_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_i64().unwrap() as i32)
+            .collect();
+        let want: Vec<Vec<i32>> = r["input_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                row.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_i64().unwrap() as i32)
+                    .collect()
+            })
+            .collect();
         let got = bundle.build_voice_clone_request_rows(&codes, &ids).unwrap();
         assert_eq!(got.input_ids.shape(), &[1, want.len(), want[0].len()]);
         for (t, w) in want.iter().enumerate() {

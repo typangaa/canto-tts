@@ -18,7 +18,12 @@ fn spm_matches_python_reference() {
     let mut bad = 0;
     for r in &rows {
         let text = r["text"].as_str().unwrap();
-        let want: Vec<i32> = r["ids"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap() as i32).collect();
+        let want: Vec<i32> = r["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_i64().unwrap() as i32)
+            .collect();
         let got = sp.encode(text);
         if got != want {
             bad += 1;

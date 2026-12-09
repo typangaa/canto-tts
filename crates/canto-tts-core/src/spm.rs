@@ -41,7 +41,10 @@ impl<'a> Reader<'a> {
         let mut v = 0u64;
         let mut shift = 0;
         loop {
-            let byte = *self.b.get(self.pos).ok_or_else(|| anyhow!("truncated varint"))?;
+            let byte = *self
+                .b
+                .get(self.pos)
+                .ok_or_else(|| anyhow!("truncated varint"))?;
             self.pos += 1;
             v |= ((byte & 0x7f) as u64) << shift;
             if byte & 0x80 == 0 {
@@ -245,7 +248,8 @@ pub struct SentencePiece {
 
 impl SentencePiece {
     pub fn open(path: &Path) -> Result<Self> {
-        let data = std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+        let data =
+            std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
         Self::from_bytes(&data)
     }
 
@@ -278,7 +282,8 @@ impl SentencePiece {
                         T_UNKNOWN => unk_id = id,
                         T_CONTROL => {}
                         T_BYTE => {
-                            if let Some(h) = p.strip_prefix("<0x").and_then(|s| s.strip_suffix('>')) {
+                            if let Some(h) = p.strip_prefix("<0x").and_then(|s| s.strip_suffix('>'))
+                            {
                                 bytes[u8::from_str_radix(h, 16)? as usize] = id;
                             }
                         }
@@ -358,21 +363,29 @@ impl SentencePiece {
         }
         let n = syms.len();
         let mut prev: Vec<isize> = (0..n as isize).map(|k| k - 1).collect();
-        let mut next: Vec<isize> = (0..n as isize).map(|k| if k + 1 < n as isize { k + 1 } else { -1 }).collect();
+        let mut next: Vec<isize> = (0..n as isize)
+            .map(|k| if k + 1 < n as isize { k + 1 } else { -1 })
+            .collect();
         let mut heap = BinaryHeap::new();
 
-        let push = |heap: &mut BinaryHeap<Cand>, syms: &[(usize, usize, bool)], l: isize, r: isize| {
-            if l < 0 || r < 0 {
-                return;
-            }
-            let (a, b) = (syms[l as usize], syms[r as usize]);
-            if a.2 || b.2 {
-                return;
-            }
-            if let Some(&(_, score)) = self.pieces.get(&s[a.0..b.1]) {
-                heap.push(Cand { score, left: l as usize, right: r as usize, len: b.1 - a.0 });
-            }
-        };
+        let push =
+            |heap: &mut BinaryHeap<Cand>, syms: &[(usize, usize, bool)], l: isize, r: isize| {
+                if l < 0 || r < 0 {
+                    return;
+                }
+                let (a, b) = (syms[l as usize], syms[r as usize]);
+                if a.2 || b.2 {
+                    return;
+                }
+                if let Some(&(_, score)) = self.pieces.get(&s[a.0..b.1]) {
+                    heap.push(Cand {
+                        score,
+                        left: l as usize,
+                        right: r as usize,
+                        len: b.1 - a.0,
+                    });
+                }
+            };
         for k in 1..n as isize {
             push(&mut heap, &syms, k - 1, k);
         }

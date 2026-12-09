@@ -36,7 +36,11 @@ pub fn argmax_with_repetition_penalty(
     for (index, &value) in values.iter().enumerate() {
         let mut score = value as f64;
         if apply && previous.contains(&(index as i32)) {
-            score = if score < 0.0 { score * repetition_penalty } else { score / repetition_penalty };
+            score = if score < 0.0 {
+                score * repetition_penalty
+            } else {
+                score / repetition_penalty
+            };
         }
         if score > best_value {
             best_value = score;
@@ -115,7 +119,10 @@ pub fn sample_from_scores(
     top_p: f64,
     rng: &mut dyn UniformSource,
 ) -> anyhow::Result<usize> {
-    anyhow::ensure!(temperature > 0.0, "temperature must be positive when do_sample=True");
+    anyhow::ensure!(
+        temperature > 0.0,
+        "temperature must be positive when do_sample=True"
+    );
     let t = temperature as f32;
     let mut scores: Vec<f32> = values.iter().map(|&v| v / t).collect();
     let n = scores.len();
@@ -176,7 +183,10 @@ mod tests {
         assert_eq!(argmax_f32(&[1.0, 3.0, 3.0, 2.0]), 1);
         assert_eq!(argmax_f32(&[f32::NEG_INFINITY, f32::NEG_INFINITY]), 0);
         let prev = BTreeSet::new();
-        assert_eq!(argmax_with_repetition_penalty(&[1.0, 3.0, 3.0], &prev, 1.0), 1);
+        assert_eq!(
+            argmax_with_repetition_penalty(&[1.0, 3.0, 3.0], &prev, 1.0),
+            1
+        );
     }
 
     #[test]
@@ -201,17 +211,26 @@ mod tests {
         // Two dominant tokens; top_k=1 forces the argmax whatever the uniform is.
         let logits = [0.0f32, 5.0, 4.0, -1.0];
         let mut rng = ReplayRng::new(vec![0.99]);
-        assert_eq!(sample_from_scores(&logits, 1.0, 1, 1.0, &mut rng).unwrap(), 1);
+        assert_eq!(
+            sample_from_scores(&logits, 1.0, 1, 1.0, &mut rng).unwrap(),
+            1
+        );
         assert_eq!(rng.consumed(), 1);
         // u near 0 picks the first token with mass.
         let mut rng = ReplayRng::new(vec![0.0]);
-        assert_eq!(sample_from_scores(&logits, 1.0, 0, 1.0, &mut rng).unwrap(), 0);
+        assert_eq!(
+            sample_from_scores(&logits, 1.0, 0, 1.0, &mut rng).unwrap(),
+            0
+        );
     }
 
     #[test]
     fn top_p_keeps_at_least_the_first_token() {
         let logits = [10.0f32, 0.0, 0.0];
         let mut rng = ReplayRng::new(vec![0.9]);
-        assert_eq!(sample_from_scores(&logits, 1.0, 0, 0.5, &mut rng).unwrap(), 0);
+        assert_eq!(
+            sample_from_scores(&logits, 1.0, 0, 0.5, &mut rng).unwrap(),
+            0
+        );
     }
 }

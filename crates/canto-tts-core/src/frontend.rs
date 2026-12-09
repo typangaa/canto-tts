@@ -17,66 +17,10 @@ const ONSETS: &[&str] = &[
 ];
 
 const RIMES: &[&str] = &[
-    "a",
-    "aa",
-    "aai",
-    "aau",
-    "aam",
-    "aan",
-    "aang",
-    "aap",
-    "aat",
-    "aak",
-    "ai",
-    "au",
-    "am",
-    "an",
-    "ang",
-    "ap",
-    "at",
-    "ak",
-    "e",
-    "ei",
-    "eu",
-    "em",
-    "eng",
-    "ep",
-    "et",
-    "ek",
-    "i",
-    "iu",
-    "im",
-    "in",
-    "ing",
-    "ip",
-    "it",
-    "ik",
-    "o",
-    "oi",
-    "ou",
-    "om",
-    "on",
-    "ong",
-    "op",
-    "ot",
-    "ok",
-    "oe",
-    "oeng",
-    "oet",
-    "oek",
-    "eoi",
-    "eon",
-    "eot",
-    "u",
-    "ui",
-    "un",
-    "ung",
-    "ut",
-    "uk",
-    "yu",
-    "yun",
-    "yut",
-    "m",
+    "a", "aa", "aai", "aau", "aam", "aan", "aang", "aap", "aat", "aak", "ai", "au", "am", "an",
+    "ang", "ap", "at", "ak", "e", "ei", "eu", "em", "eng", "ep", "et", "ek", "i", "iu", "im", "in",
+    "ing", "ip", "it", "ik", "o", "oi", "ou", "om", "on", "ong", "op", "ot", "ok", "oe", "oeng",
+    "oet", "oek", "eoi", "eon", "eot", "u", "ui", "un", "ung", "ut", "uk", "yu", "yun", "yut", "m",
     "ng",
 ];
 
@@ -306,7 +250,11 @@ mod tests {
     fn test_syllable_to_tokens_with_onset() {
         assert_eq!(
             syllable_to_tokens("ngo5"),
-            Some(vec!["<o-ng>".to_string(), "<r-o>".to_string(), "<t5>".to_string()])
+            Some(vec![
+                "<o-ng>".to_string(),
+                "<r-o>".to_string(),
+                "<t5>".to_string()
+            ])
         );
     }
 

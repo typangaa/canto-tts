@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use anyhow::Context;
-use ort::session::{Session, builder::GraphOptimizationLevel};
+use ort::session::{builder::GraphOptimizationLevel, Session};
 
 use crate::manifest::ModelBundle;
 
@@ -27,26 +27,50 @@ impl Sessions {
         let intra = intra_threads.max(1);
 
         let prefill = make_session(&env, &tts_dir.join(&bundle.tts_meta.files.prefill), intra)
-            .with_context(|| format!("loading prefill session from {}", bundle.tts_meta.files.prefill))?;
-        
-        let decode = make_session(&env, &tts_dir.join(&bundle.tts_meta.files.decode_step), intra)
-            .with_context(|| format!("loading decode session from {}", bundle.tts_meta.files.decode_step))?;
+            .with_context(|| {
+                format!(
+                    "loading prefill session from {}",
+                    bundle.tts_meta.files.prefill
+                )
+            })?;
 
-        let local_decoder = make_session(&env, &tts_dir.join(&bundle.tts_meta.files.local_decoder), intra)
-            .with_context(|| format!("loading local_decoder session from {}", bundle.tts_meta.files.local_decoder))?;
+        let decode = make_session(
+            &env,
+            &tts_dir.join(&bundle.tts_meta.files.decode_step),
+            intra,
+        )
+        .with_context(|| {
+            format!(
+                "loading decode session from {}",
+                bundle.tts_meta.files.decode_step
+            )
+        })?;
+
+        let local_decoder = make_session(
+            &env,
+            &tts_dir.join(&bundle.tts_meta.files.local_decoder),
+            intra,
+        )
+        .with_context(|| {
+            format!(
+                "loading local_decoder session from {}",
+                bundle.tts_meta.files.local_decoder
+            )
+        })?;
 
         let local_greedy_frame = match &bundle.tts_meta.files.local_greedy_frame {
             Some(name) if !name.is_empty() => Some(
                 make_session(&env, &tts_dir.join(name), intra)
-                    .with_context(|| format!("loading local_greedy_frame session from {}", name))?
+                    .with_context(|| format!("loading local_greedy_frame session from {}", name))?,
             ),
             _ => None,
         };
 
         let local_fixed_sampled_frame = match &bundle.tts_meta.files.local_fixed_sampled_frame {
             Some(name) if !name.is_empty() => Some(
-                make_session(&env, &tts_dir.join(name), intra)
-                    .with_context(|| format!("loading local_fixed_sampled_frame session from {}", name))?
+                make_session(&env, &tts_dir.join(name), intra).with_context(|| {
+                    format!("loading local_fixed_sampled_frame session from {}", name)
+                })?,
             ),
             _ => None,
         };
@@ -54,19 +78,46 @@ impl Sessions {
         let local_cached_step = match &bundle.tts_meta.files.local_cached_step {
             Some(name) if !name.is_empty() => Some(
                 make_session(&env, &tts_dir.join(name), intra)
-                    .with_context(|| format!("loading local_cached_step session from {}", name))?
+                    .with_context(|| format!("loading local_cached_step session from {}", name))?,
             ),
             _ => None,
         };
 
-        let codec_encode = make_session(&env, &codec_dir.join(&bundle.codec_meta.files.encode), intra)
-            .with_context(|| format!("loading codec_encode session from {}", bundle.codec_meta.files.encode))?;
+        let codec_encode = make_session(
+            &env,
+            &codec_dir.join(&bundle.codec_meta.files.encode),
+            intra,
+        )
+        .with_context(|| {
+            format!(
+                "loading codec_encode session from {}",
+                bundle.codec_meta.files.encode
+            )
+        })?;
 
-        let codec_decode = make_session(&env, &codec_dir.join(&bundle.codec_meta.files.decode_full), intra)
-            .with_context(|| format!("loading codec_decode session from {}", bundle.codec_meta.files.decode_full))?;
+        let codec_decode = make_session(
+            &env,
+            &codec_dir.join(&bundle.codec_meta.files.decode_full),
+            intra,
+        )
+        .with_context(|| {
+            format!(
+                "loading codec_decode session from {}",
+                bundle.codec_meta.files.decode_full
+            )
+        })?;
 
-        let codec_decode_step = make_session(&env, &codec_dir.join(&bundle.codec_meta.files.decode_step), intra)
-            .with_context(|| format!("loading codec_decode_step session from {}", bundle.codec_meta.files.decode_step))?;
+        let codec_decode_step = make_session(
+            &env,
+            &codec_dir.join(&bundle.codec_meta.files.decode_step),
+            intra,
+        )
+        .with_context(|| {
+            format!(
+                "loading codec_decode_step session from {}",
+                bundle.codec_meta.files.decode_step
+            )
+        })?;
 
         Ok(Self {
             prefill,
@@ -105,7 +156,11 @@ impl Sessions {
     }
 }
 
-fn make_session(env: &ort::environment::Environment, path: &Path, intra_threads: usize) -> anyhow::Result<Session> {
+fn make_session(
+    env: &ort::environment::Environment,
+    path: &Path,
+    intra_threads: usize,
+) -> anyhow::Result<Session> {
     Session::builder(env)?
         .with_optimization_level(GraphOptimizationLevel::All)
         .map_err(|e| anyhow::anyhow!("{e}"))?
