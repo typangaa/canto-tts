@@ -8,3 +8,6 @@
 
 # g2p data resource — fetched by scripts/fetch_g2p_data.py, never committed
 /resources/g2p-data/
+
+# Staged Windows runtime DLLs (DirectML + MSVC C++ runtime)
+/winrt/

@@ -2,6 +2,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { recordingBlobToWavFile } from "./utils/audioExporter";
 
 // "fixed" (fastest, but duration varies run to run), "full" (slower, tighter duration
 // variance), "greedy" (fully deterministic).
@@ -176,7 +177,7 @@ export function applyModelUpdate(): Promise<void> {
   return invoke<void>("apply_model_update");
 }
 
-const SUPPORTED_EXTS = ["wav", "mp3", "m4a", "flac", "ogg", "webm"];
+const SUPPORTED_EXTS = ["wav", "mp3", "m4a", "flac", "ogg"];
 
 function extFromName(name: string): string | null {
   const m = /\.([A-Za-z0-9]+)$/.exec(name);
@@ -191,7 +192,6 @@ function extFromMime(mime: string): string | null {
   if (t.includes("mp4") || t.includes("m4a") || t.includes("aac")) return "m4a";
   if (t.includes("flac")) return "flac";
   if (t.includes("ogg")) return "ogg";
-  if (t.includes("webm")) return "webm";
   return null;
 }
 
@@ -203,6 +203,17 @@ export function refAudioExt(blob: Blob | File): string {
 
 /** Store reference audio on the Rust side; returns the absolute path to pass as ref_audio_path. */
 export async function saveReferenceAudio(blob: Blob | File, ext?: string): Promise<string> {
+  // symphonia cannot decode webm/opus, so convert webm input to WAV first.
+  const name = "name" in blob ? (blob as File).name : "";
+  const isWebm =
+    name.toLowerCase().endsWith(".webm") || blob.type.toLowerCase().includes("webm");
+  if (isWebm) {
+    const wavFile = await recordingBlobToWavFile(blob, "reference.wav");
+    const wavBuf = await wavFile.arrayBuffer();
+    return await invoke<string>("save_reference_audio", new Uint8Array(wavBuf), {
+      headers: { "x-file-ext": "wav" },
+    });
+  }
   const buf = await blob.arrayBuffer();
   return await invoke<string>("save_reference_audio", new Uint8Array(buf), {
     headers: { "x-file-ext": ext ?? refAudioExt(blob) },

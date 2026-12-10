@@ -1,6 +1,6 @@
 [package]
 name = "canto-tts-desktop"
-version = "0.1.0"
+version = "0.2.0"
 description = "CantoTTS 廣東話語音合成 — Local Desktop App"
 authors = ["typangaa"]
 edition = "2021"

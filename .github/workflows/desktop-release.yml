@@ -3,8 +3,13 @@ name: CantoTTS Desktop Cross-Platform Build & Release
 on:
   push:
     tags:
-      - 'v*'
+      - 'desktop-v*'
   workflow_dispatch:
+    inputs:
+      release:
+        description: 'Create/update the draft GitHub release (false = build + upload artifacts only)'
+        type: boolean
+        default: false
 
 jobs:
   build-tauri:
@@ -16,12 +21,14 @@ jobs:
         include:
           - platform: 'macos-latest'
             args: '--target aarch64-apple-darwin'
-          - platform: 'ubuntu-22.04'
+          - platform: 'ubuntu-24.04'
             args: ''
           - platform: 'windows-latest'
             args: ''
 
     runs-on: ${{ matrix.platform }}
+    env:
+      DO_RELEASE: ${{ github.event_name == 'push' || inputs.release }}
 
     steps:
       - name: Checkout repository
@@ -37,29 +44,47 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Add Rust target for macOS ARM64
         if: matrix.platform == 'macos-latest'
         run: rustup target add aarch64-apple-darwin
 
       - name: Install Linux dependencies
-        if: matrix.platform == 'ubuntu-22.04'
+        if: matrix.platform == 'ubuntu-24.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev pkg-config
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libdbus-1-dev pkg-config
 
       - name: Fetch bundled g2p data
         shell: bash
         run: |
-          PY=$(command -v python3 || command -v python)
-          "$PY" scripts/fetch_g2p_data.py
+          python scripts/fetch_g2p_data.py
           test -n "$(ls -A desktop/src-tauri/resources/g2p-data 2>/dev/null)" || { echo "g2p-data is empty"; exit 1; }
+
+      - name: Stage Windows runtime DLLs (DirectML + MSVC C++ runtime)
+        if: matrix.platform == 'windows-latest'
+        shell: bash
+        run: |
+          cd desktop/src-tauri
+          cargo build --release -p ort-sys
+          mkdir -p winrt
+          DML=$(find target "$LOCALAPPDATA/ort.pyke.io" -iname DirectML.dll 2>/dev/null | head -1)
+          test -n "$DML" || { echo "DirectML.dll not found"; exit 1; }
+          cp "$DML" winrt/DirectML.dll
+          for f in msvcp140.dll vcruntime140.dll vcruntime140_1.dll; do cp "/c/Windows/System32/$f" winrt/; done
+          ls -la winrt
 
       - name: Install Desktop Frontend Dependencies
         run: |
           cd desktop
           npm ci
 
-      - name: Build Tauri Desktop Package
+      - name: Build Tauri Desktop Package (Release)
+        if: env.DO_RELEASE == 'true'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -67,10 +92,34 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: './desktop'
-          tagName: v__VERSION__
+          tagName: desktop-v__VERSION__
           releaseName: 'CantoTTS Desktop v__VERSION__'
-          releaseBody: 'CantoTTS Cantonese Text-to-Speech Desktop Application (native Rust ONNX engine)'
+          releaseBody: |
+            CantoTTS Cantonese text-to-speech desktop app (native Rust ONNX engine, no Python).
+
+            First launch downloads the model (~730 MB) from Hugging Face.
+
+            macOS build is unsigned: if macOS says the app is damaged, run `xattr -cr /Applications/CantoTTS.app`.
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
           args: ${{ matrix.args }}
+
+      - name: Build Tauri Desktop Package (Artifacts Only)
+        if: env.DO_RELEASE != 'true'
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: './desktop'
+          args: ${{ matrix.args }}
+
+      - name: Upload build artifacts
+        if: env.DO_RELEASE != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}
+          if-no-files-found: error
+          path: desktop/src-tauri/target/**/release/bundle/**

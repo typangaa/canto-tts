@@ -714,7 +714,7 @@ pub fn ref_path(cache_dir: &Path, bytes: &[u8], ext: &str) -> Result<PathBuf, Cm
     let clean_ext = ext.trim().trim_start_matches('.').to_ascii_lowercase();
     if !matches!(
         clean_ext.as_str(),
-        "wav" | "mp3" | "m4a" | "flac" | "ogg" | "webm"
+        "wav" | "mp3" | "m4a" | "flac" | "ogg"
     ) {
         return Err(CmdError::new(
             ErrorCode::UnsupportedAudio,
